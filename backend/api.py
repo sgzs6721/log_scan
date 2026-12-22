@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import demo
-from .integrations import AutoDev, dsh_binary, ask, diagnose, endpoint, models, payload, submit, sync_task
+from .integrations import AI_LIMITS, AutoDev, dsh_binary, ask, diagnose, endpoint, models, payload, submit, sync_task
 from .scan import fetch, scan
 from .store import LOCAL, audit, config, db, expand, init, now, one, pack, rows, save
 
@@ -246,7 +246,7 @@ def state(hours:int=24, demoMode:bool=True, project:str='', until:int=0):
                 where i.source in (select value from json_each(?)) order by t.id desc limit 200""",args)
         return dict(configs=configs,health=health,issues=issues,counts=counts,scans=scans,tasks=tasks,start=start,end=end,
           audit=rows(c,'select * from audit order by id desc limit 100'),
-          local=os.getenv('LOGSCAN_ROOT',str(LOCAL)),dsh=dsh_binary())
+          local=os.getenv('LOGSCAN_ROOT',str(LOCAL)),dsh=dsh_binary(),aiLimits=AI_LIMITS)
 
 
 @app.post('/api/scan')

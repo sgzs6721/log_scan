@@ -21,6 +21,10 @@ npm run dev
 | LOGSCAN_DATA | 项目根目录下的 data，保存 SQLite、密钥和示例文件 |
 | LOGSCAN_ROOT | 数据目录中的 logs，正式空间本地可读的日志根目录 |
 | LOGSCAN_DSH_BIN | 可执行文件绝对路径。也识别 AUTODEV_DSH_BIN，最后尝试项目的 .runtime/dsh/node_modules/.bin/dsh |
+| LOGSCAN_DSH_CONCURRENCY | DSH 最大并发数，取值为 1 至 8 |
+| LOGSCAN_DIRECT_CONCURRENCY | 模型直连最大并发数，取值为 1 至 8 |
+
+两项并发配置均留空时，DSH 和直连共用 2 个名额。配置任一项后分别限制，未设置的一项默认为 2。修改环境变量后重启 LogScan，在「AI 设置」核对生效值。连接测试、手动诊断和自动诊断使用相同的并发限制。
 
 DSH 为可选组件。当前 Mac 已在项目私有目录装好，不改变全局 Node。要在其他 Apple Silicon Mac 复现本次测试环境，可运行以下命令。其他平台请按对应系统安装 DSH 和兼容 Node，并设置 LOGSCAN_DSH_BIN。
 

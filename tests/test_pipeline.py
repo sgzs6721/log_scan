@@ -1,6 +1,8 @@
 import os
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,6 +30,53 @@ class Pipeline(unittest.TestCase):
 
     def create(self,kind,**opts):
         return api.configure('save',dict(kind=kind,**opts))['id']
+
+    def test_ai_concurrency_settings(self):
+        with patch.dict(os.environ, LOGSCAN_DSH_CONCURRENCY='', LOGSCAN_DIRECT_CONCURRENCY=''):
+            self.assertEqual(integrations.concurrency_limits(), {'shared': 2})
+            os.environ['LOGSCAN_DSH_CONCURRENCY'] = '4'
+            self.assertEqual(integrations.concurrency_limits(), {'dsh': 4, 'direct': 2})
+            os.environ['LOGSCAN_DIRECT_CONCURRENCY'] = '3'
+            self.assertEqual(integrations.concurrency_limits(), {'dsh': 4, 'direct': 3})
+            for bad in ('0', '9', '1.5', 'bad'):
+                os.environ['LOGSCAN_DSH_CONCURRENCY'] = bad
+                with self.assertRaises(ValueError):
+                    integrations.concurrency_limits()
+        self.assertEqual(api.state()['aiLimits'], integrations.AI_LIMITS)
+
+    def test_ai_concurrency_is_independent_and_recovers_after_failure(self):
+        slots = {k: threading.BoundedSemaphore(n) for k, n in [('direct', 2), ('dsh', 4)]}
+        ready = threading.Barrier(7, timeout=5)
+        release = threading.Event()
+
+        def hold(provider, prompt):
+            if prompt == 'hold':
+                ready.wait()
+                release.wait(5)
+            if prompt == 'fail':
+                raise ValueError('provider offline')
+            return provider['engine']
+
+        with patch.object(integrations, '_slots', slots), patch.object(integrations, '_invoke', hold):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                active = [pool.submit(integrations.ask, {'engine': e}, 'hold')
+                          for e in ['dsh'] * 4 + ['direct'] * 2]
+                try:
+                    ready.wait()
+                    extra = [pool.submit(integrations.ask, {'engine': e}, 'fail') for e in slots]
+                    for future in extra:
+                        with self.assertRaises(TimeoutError):
+                            future.result(timeout=0.1)
+                finally:
+                    release.set()
+                for future in active:
+                    future.result(timeout=2)
+                for future in extra:
+                    with self.assertRaisesRegex(ValueError, 'offline'):
+                        future.result(timeout=2)
+            for k, n in [('direct', 2), ('dsh', 4)]:
+                for _ in range(n):
+                    self.assertTrue(slots[k].acquire(blocking=False))
 
     def test_incremental_utf8_partial_and_stack(self):
         r=scan(self.sid)

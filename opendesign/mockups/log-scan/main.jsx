@@ -504,6 +504,16 @@ function Management({ d, tab, open, go, run, busy }) {
   const list = d.configs.filter((v) => v.kind === tab);
   return (
     <section className="panel">
+      {tab === "provider" && d.aiLimits && (
+        <div className="record">
+          <b>最大并发数</b>
+          <span>
+            {d.aiLimits.shared
+              ? `DSH 与模型直连共用 ${d.aiLimits.shared} 个名额`
+              : `DSH ${d.aiLimits.dsh} · 模型直连 ${d.aiLimits.direct}`}
+          </span>
+        </div>
+      )}
       {list.map((v) => (
         <div className="record" key={v.id}>
           <div className="grow">
