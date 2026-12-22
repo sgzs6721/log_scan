@@ -1,0 +1,531 @@
+import React, { useState } from "react";
+import {
+  Check,
+  Trash2,
+  TestTubeDiagonal,
+  ArrowRight,
+  ScanLine,
+} from "lucide-react";
+import { Select, api, options, fmt } from "./shared";
+export const names = {
+  project: "项目",
+  source: "日志源",
+  provider: "AI 供应商",
+  auto: "AutoDev 连接",
+  server: "服务器",
+};
+export function Config({ d, item, run, finish, busy }) {
+  const [v, set] = useState({
+    user: "",
+    port: 22,
+    side: "后端",
+    project: d.projects[0]?.id || "",
+    server: "local",
+    mode: "exact",
+    zone: "Asia/Shanghai",
+    limit: 1024,
+    interval: 0,
+    warn: true,
+    enabled: true,
+    engine: "direct",
+    repos: [],
+    provider: d.providers[0]?.id || "",
+    ...item,
+  });
+  const [result, show] = useState(null),
+    [remote, load] = useState(null),
+    [list, models] = useState([]),
+    [del, confirm] = useState(false);
+  const k = v.kind;
+  function change(key, value) {
+    show(null);
+    set({ ...v, [key]: value, ...(key === "project" ? { repos: [] } : {}) });
+  }
+  function input(key, label, placeholder = "", type = "text", extra = {}) {
+    return (
+      <label>
+        {label}
+        <input
+          type={type}
+          autoComplete={type === "password" ? "new-password" : "off"}
+          placeholder={placeholder}
+          value={v[key] ?? ""}
+          onChange={(e) => change(key, e.target.value)}
+          {...extra}
+        />
+      </label>
+    );
+  }
+  function select(key, label, values) {
+    return (
+      <label>
+        {label}
+        <Select
+          label={label}
+          options={values}
+          value={v[key] || ""}
+          onChange={(x) => change(key, x)}
+        />
+      </label>
+    );
+  }
+  function check(key, label) {
+    return (
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={v[key] || false}
+          onChange={(e) => change(key, e.target.checked)}
+        />
+        {label}
+      </label>
+    );
+  }
+  const target = remote?.projects.find(
+    (p) => p.id === d.map[v.project]?.remote,
+  );
+  const loadRemote = (
+    <button
+      onClick={() =>
+        run(async () => load(await api("config/probe", d.map.auto)))
+      }
+    >
+      加载 AutoDev 项目与组件
+    </button>
+  );
+  const probe = () =>
+    run(async () => {
+      const r = await api("config/probe", v);
+      show(
+        r.files
+          ? r.files.map((f) => f.name + " · " + f.size + " B").join("\n")
+          : k === "auto"
+            ? "已连接，可访问 " + r.projects.length + " 个项目"
+            : "模型调用成功",
+      );
+    });
+  const saved = v.hasKey ? "留空保留现有凭据" : "";
+  return (
+    <fieldset disabled={busy}>
+      {k !== "auto" && input("name", names[k] + "名称")}
+      {k === "project" && (
+        <>
+          {input("environment", "运行环境", "生产")}
+          {d.map.auto ? (
+            loadRemote
+          ) : (
+            <p>可先创建项目，稍后在「自动化集成」连接 AutoDev 并绑定项目。</p>
+          )}
+          {remote
+            ? select("remote", "AutoDev 项目", [
+                ["", "暂不关联"],
+                ...options(remote.projects),
+              ])
+            : input("remote", "AutoDev 项目 ID（可选）")}
+        </>
+      )}
+      {k === "server" && (
+        <>
+          {input("host", "SSH 主机名、别名或 IPv4", "logs.example.com")}
+          <div className="cols">
+            {input("user", "SSH 用户名", "logreader")}
+            {input("port", "端口", "", "number")}
+          </div>
+          <p>
+            使用服务进程的 SSH 配置和已信任的主机密钥。远端需提供 Python
+            3，建议使用只读账号。添加日志源时可测试连接。
+          </p>
+        </>
+      )}
+      {k === "source" && (
+        <>
+          <div className="cols">
+            {select("project", "所属项目", options(d.projects))}
+            {select("side", "应用类型", ["后端", "前端", "网关", "其他"])}
+          </div>
+          {select("server", "服务器", options(d.servers))}
+          {input(
+            "path",
+            "日志目录",
+            v.server === "local" ? d.local : "/var/log/app",
+          )}
+          {v.server === "local" && <small>允许的本机根目录为 {d.local}</small>}
+          <div className="cols">
+            {select("mode", "匹配方式", [
+              ["exact", "文件名"],
+              ["glob", "通配符"],
+              ["regex", "正则表达式"],
+            ])}
+            {input(
+              "pattern",
+              "文件名规则",
+              v.mode === "glob"
+                ? "*.log"
+                : v.mode === "regex"
+                  ? "app-.*[.]log"
+                  : "app.log",
+            )}
+          </div>
+          {input("zone", "无时区时间戳的时区")}
+          <div className="cols">
+            {input("limit", "每次上限（KiB）", "", "number")}
+            {input("interval", "定时间隔（分钟，0 关闭）", "", "number")}
+          </div>
+          <div className="row">
+            {check("enabled", "启用采集")}
+            {check("warn", "包含警告与 4xx")}
+          </div>
+          {select("provider", "默认诊断供应商", [
+            ["", "手动选择"],
+            ...options(d.providers),
+          ])}
+          {check("auto", "增量采集后自动诊断新错误")}
+          {v.auto && (
+            <small>
+              每次最多 3 组，24
+              小时内同一问题只自动提交一次。脱敏样本会发送给所选模型。
+            </small>
+          )}
+          {d.map[v.project]?.remote && (
+            <>
+              {d.map.auto && loadRemote}
+              {target ? (
+                <div>
+                  重点组件
+                  {target.repositories.map((r) => (
+                    <label className="check" key={r.id}>
+                      <input
+                        type="checkbox"
+                        checked={v.repos.includes(r.id)}
+                        onChange={(e) =>
+                          change(
+                            "repos",
+                            e.target.checked
+                              ? [...v.repos, r.id]
+                              : v.repos.filter((id) => id !== r.id),
+                          )
+                        }
+                      />
+                      {r.name}
+                    </label>
+                  ))}
+                </div>
+              ) : (
+                <label>
+                  AutoDev 组件 ID（逗号分隔）
+                  <input
+                    value={v.repos.join(",")}
+                    onChange={(e) =>
+                      change(
+                        "repos",
+                        e.target.value
+                          ? e.target.value.split(",").map((x) => x.trim())
+                          : [],
+                      )
+                    }
+                  />
+                </label>
+              )}
+            </>
+          )}
+        </>
+      )}
+      {k === "auto" && (
+        <>
+          {input("url", "AutoDev 站点地址", "https://autodev.example.com")}
+          {input("username", "账号")}
+          {input("secret", "密码", saved, "password")}
+          <p>
+            使用专用账号登录，凭据在服务端加密。修改代码时使用 AutoDev
+            的模型与执行环境。推送和部署受该账号权限限制。
+          </p>
+        </>
+      )}
+      {k === "provider" && (
+        <>
+          {input("url", "OpenAI 兼容接口地址", "https://api.example.com/v1")}
+          {input("secret", "API Key", saved, "password")}
+          <div className="row end">
+            <div className="grow">
+              {input("model", "默认模型 ID", "选择或手动输入", "text", {
+                list: "models",
+              })}
+            </div>
+            <button
+              onClick={() =>
+                run(async () => {
+                  const r = await api("config/models", v);
+                  models(r.models);
+                  show("获取到 " + r.models.length + " 个模型");
+                })
+              }
+            >
+              拉取模型
+            </button>
+          </div>
+          {list.length > 0 &&
+            select("model", "可用模型", [["", "请选择模型"], ...list])}
+          {select("engine", "调用方式", [
+            ["direct", "模型直连"],
+            ["dsh", "DSH Agent"],
+          ])}
+          {v.engine === "dsh" && (
+            <p>
+              {d.dsh ||
+                "尚未设置 LOGSCAN_DSH_BIN。请在服务端配置支持 headless 只读模式的可执行文件。"}
+            </p>
+          )}
+        </>
+      )}
+      {result && <pre>{result}</pre>}
+      <div className="actions">
+        {v.id && (
+          <button
+            className="red"
+            onClick={() =>
+              del
+                ? run(async () => {
+                    await api("remove", v);
+                    finish("已移除");
+                  })
+                : confirm(true)
+            }
+          >
+            <Trash2 />
+            {del ? "确认移除" : "移除"}
+          </button>
+        )}
+        {["auto", "provider", "source"].includes(k) && (
+          <button onClick={probe}>
+            <TestTubeDiagonal />
+            {k === "source" ? "测试匹配" : "测试连接"}
+          </button>
+        )}
+        <button
+          className="primary"
+          onClick={() =>
+            run(async () => {
+              await api("config/save", v);
+              finish("配置已保存");
+            })
+          }
+        >
+          <Check />
+          保存配置
+        </button>
+      </div>
+    </fieldset>
+  );
+}
+export function Scan({ d, item, run, finish, busy }) {
+  const [id, set] = useState(item.id || ""),
+    [date, day] = useState(""),
+    [limit, size] = useState("");
+  const targets = d.sources.filter((s) => s.enabled && (!id || s.id === id));
+  const [reports, report] = useState([]);
+  return (
+    <fieldset disabled={busy}>
+      <label>
+        选择日志源
+        <Select
+          label="选择日志源"
+          options={[
+            ["", "全部已启用日志源"],
+            ...d.sources
+              .filter((s) => s.enabled)
+              .map((s) => [s.id, d.map[s.project].name + " / " + s.name]),
+          ]}
+          value={id}
+          onChange={set}
+        />
+      </label>
+      <label>
+        按日志日期回查（留空增量读取）
+        <input type="date" value={date} onChange={(e) => day(e.target.value)} />
+      </label>
+      <label>
+        单源读取上限（KiB）
+        <input
+          type="number"
+          min="1"
+          max="8192"
+          placeholder="沿用日志源配置，最高 8192"
+          value={limit}
+          onChange={(e) => size(e.target.value)}
+        />
+      </label>
+      <p>
+        {date
+          ? "每个日期独立续读，按日志时间筛选，跳过无日期条目，不影响增量进度。"
+          : "从上次已提交的字节续读，新文件从头开始。只记录完整行，遇到上限可继续读取。"}
+      </p>
+      {targets.some((s) => s.auto) && !date && (
+        <p>部分源已开启自动 AI 诊断，将发送脱敏样本。</p>
+      )}
+      {reports.map((r, i) => (
+        <pre key={i}>{r}</pre>
+      ))}
+      <div className="actions">
+        <button onClick={() => finish("已关闭")}>关闭</button>
+        <button
+          disabled={!targets.length}
+          className="primary"
+          onClick={() =>
+            run(async () => {
+              const out = [];
+              for (const t of targets) {
+                try {
+                  const r = await api("scan", { id: t.id, date, limit });
+                  out.push(
+                    d.map[t.project].name +
+                      " / " +
+                      t.name +
+                      "　" +
+                      r.lines +
+                      " 行 · 命中 " +
+                      r.hits +
+                      " · 新增 " +
+                      r.added +
+                      " · 诊断 " +
+                      r.diagnosed +
+                      (r.more
+                        ? "\n还有未读内容，请继续读取或检查末行换行符"
+                        : "") +
+                      r.errors.join("\n"),
+                  );
+                } catch (e) {
+                  out.push(t.name + "　" + e.message);
+                }
+                report([...out]);
+              }
+            })
+          }
+        >
+          <ScanLine />
+          {reports.length ? "继续读取" : "开始读取"}
+        </button>
+      </div>
+    </fieldset>
+  );
+}
+export function Repair({ d, iid, run, busy, finish }) {
+  const [remote, load] = useState(null),
+    [v, set] = useState({ agent: true, deploy: "", model: "", supplier: "" }),
+    [preview, show] = useState(null);
+  const source = d.map[d.issues.find((i) => i.id === iid)?.source],
+    proj = d.map[source?.project];
+  const target = remote?.projects.find((p) => p.id === proj?.remote);
+  const update = (data) => {
+    set({ ...v, ...data });
+    show(null);
+  };
+  if (!d.map.auto || !proj?.remote || !source?.repos.length)
+    return (
+      <p>
+        请先在「自动化集成」连接
+        AutoDev，在项目中绑定远端项目，并在日志源中选择重点组件。
+      </p>
+    );
+  return (
+    <fieldset disabled={busy}>
+      <p>将在新分支修改代码并开启验证，等待你在 AutoDev 审核并确认推送。</p>
+      {!remote ? (
+        <button
+          onClick={() =>
+            run(async () => load(await api("config/probe", d.map.auto)))
+          }
+        >
+          加载修复选项
+        </button>
+      ) : !target ? (
+        <p>无权访问已绑定的项目</p>
+      ) : (
+        <>
+          <pre>
+            {target.name} /{" "}
+            {target.repositories
+              .filter((r) => source.repos.includes(r.id))
+              .map((r) => r.name)
+              .join("、")}
+          </pre>
+          <label>
+            修复供应商
+            <Select
+              options={[
+                ["", "AutoDev 默认供应商"],
+                ...options(remote.suppliers),
+              ]}
+              onChange={(supplier) =>
+                update({
+                  supplier,
+                  model:
+                    remote.suppliers.find((s) => s.id === supplier)
+                      ?.defaultModel || "",
+                })
+              }
+              value={v.supplier}
+            />
+          </label>
+          <label>
+            修复模型
+            <input
+              placeholder="AutoDev 默认模型"
+              value={v.model}
+              onChange={(e) => update({ model: e.target.value })}
+            />
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={v.agent}
+              onChange={(e) => update({ agent: e.target.checked })}
+            />
+            使用 AutoDev DSH（关闭后直连）
+          </label>
+          {target.deployment && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!!v.deploy}
+                onChange={(e) =>
+                  update({
+                    deploy: e.target.checked ? target.deployment.version : "",
+                  })
+                }
+              />
+              审核推送后自动部署到 {target.deployment.name} ·{" "}
+              {target.deployment.environment}
+            </label>
+          )}
+          {preview && <pre>{fmt(preview.preview).replaceAll("\\n", "\n")}</pre>}
+          <div className="actions">
+            {!preview ? (
+              <button
+                onClick={() =>
+                  run(async () =>
+                    show(await api("issue/" + iid + "/preview", v)),
+                  )
+                }
+              >
+                预览任务
+              </button>
+            ) : (
+              <button
+                className="primary"
+                onClick={() =>
+                  run(async () => {
+                    await api("issue/" + iid + "/submit", { ...v, ...preview });
+                    finish("已提交到 AutoDev", "tasks");
+                  })
+                }
+              >
+                确认提交修复
+                <ArrowRight />
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </fieldset>
+  );
+}

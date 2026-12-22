@@ -1,0 +1,22 @@
+{
+  "name": "log-scan",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build opendesign/mockups/log-scan",
+    "start": ".venv/bin/python -m backend",
+    "dev": "npm run build && npm start",
+    "test": ".venv/bin/python -m unittest discover -s tests -v"
+  },
+  "dependencies": {
+    "@fontsource/fira-code": "^5.3.1",
+    "@fontsource/fira-sans": "^5.3.1",
+    "lucide-react": "0.468.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3",
+    "vite": "6.4.3"
+  }
+}

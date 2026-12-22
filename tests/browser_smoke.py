@@ -1,0 +1,151 @@
+"""Run with Python that has Playwright installed. No external endpoints or user data."""
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+tasks=[]
+class Fake(BaseHTTPRequestHandler):
+    def do_POST(self):
+        data=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path=='/api/auth/login':
+            return self.send_json({},True)
+        if self.path=='/v1/chat/completions':
+            assert 'supersecret' not in str(data)
+            return self.send_json(dict(choices=[dict(message=dict(content='模拟根因：返回字段缺失'))]))
+        assert self.path=='/api/tasks' and self.headers['Cookie']=='autodev_session=test'
+        assert data['execution']['completion']=='confirm' and data['execution']['autoDeploy']
+        assert data['repositoryIds']==['r1']
+        tasks.append(data)
+        self.send_json(dict(id='fakeid',status='queued'))
+
+    def do_GET(self):
+        if self.path=='/v1/models':
+            return self.send_json(dict(data=[dict(id='test-model')]))
+        assert self.headers['Cookie']=='autodev_session=test'
+        routes={'/api/projects?view=list':[dict(id='proj',name='订单测试',repositories=[dict(id='r1',name='Java 后端')],deployment=dict(name='QA',version='v1',environment='test'))],
+            '/api/task-options':dict(suppliers=[],dshConfigured=True,activeAiSupplierId='')}
+        if tasks:
+            routes.update({'/api/tasks/fakeid?view=page':dict(tasks[0],status='success',deploymentNo='D-123'),
+                           '/api/tasks/fakeid/deployment':dict(progress=100,status='success',deployNo='D-123')})
+        self.send_json(routes[self.path])
+
+    def send_json(self,body,login=False):
+        self.send_response(200)
+        self.send_header('Content-Type','application/json')
+        if login:
+            self.send_header('Set-Cookie','autodev_session=test; Path=/api; HttpOnly')
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+
+def test_browser(p,base,remote,directory):
+    p.set_default_timeout(4800)
+    errors=[]
+    p.on('pageerror',lambda e:errors.append(str(e)))
+    p.goto(base)
+    def click(label):
+        p.get_by_role('button',name=label,exact=True).first.click()
+    def field(label,text):
+        p.get_by_label(label,exact=True).first.fill(text)
+    def select(label,val):
+        p.get_by_role('combobox',name=label,exact=True).first.select_option(val)
+    def save():
+        click('保存配置')
+        p.locator('dialog').wait_for(state='hidden')
+        p.wait_for_timeout(120)
+    for width in [1440,1024,768,375]:
+        p.set_viewport_size({'width':width,'height':940})
+        p.wait_for_selector('.ring')
+        assert p.evaluate('document.body.scrollWidth')==width
+    click('AI 分析')
+    click('开始分析')
+    p.get_by_text('演示诊断',exact=False).wait_for()
+    click('关闭')
+    p.set_viewport_size({'width':1360,'height':900})
+    select('工作区','real')
+    click('AI 设置')
+    click('添加AI 供应商')
+    field('AI 供应商名称','测试直连')
+    field('OpenAI 兼容接口地址',remote+'/v1')
+    field('API Key','fake-key')
+    click('拉取模型')
+    select('可用模型','test-model')
+    click('测试连接')
+    p.get_by_text('模型调用成功').wait_for()
+    save()
+    click('自动化集成')
+    click('添加AutoDev 连接')
+    field('AutoDev 站点地址',remote)
+    field('账号','demo')
+    field('密码','pwd')
+    click('测试连接')
+    p.get_by_text('已连接，可访问 1 个项目').wait_for()
+    save()
+    click('项目管理')
+    click('添加项目')
+    field('项目名称','系统测试')
+    click('加载 AutoDev 项目与组件')
+    select('AutoDev 项目','proj')
+    save()
+    click('日志源')
+    field('日志源名称','后端')
+    field('日志目录',directory)
+    field('文件名规则','app.log')
+    click('加载 AutoDev 项目与组件')
+    p.get_by_text('Java 后端',exact=True).click()
+    click('测试匹配')
+    p.get_by_text('app.log ·',exact=False).wait_for()
+    save()
+    click('读取')
+    click('开始读取')
+    p.get_by_text('新增 1',exact=False).wait_for()
+    click('继续读取')
+    p.get_by_text('新增 0',exact=False).wait_for()
+    click('关闭')
+    click('监控概览')
+    click('AI 分析')
+    click('开始分析')
+    p.get_by_text('模拟根因',exact=False).wait_for()
+    assert 'supersecret' not in p.locator('body').inner_text()
+    click('发起修复')
+    click('加载修复选项')
+    p.get_by_text('审核推送后自动部署到',exact=False).click()
+    click('预览任务')
+    click('确认提交修复')
+    click('同步进度')
+    p.get_by_text('D-123',exact=False).wait_for()
+    assert len(tasks)==1 and not errors,errors
+    print('PASS: responsive UI, local source, incremental scans, redaction, model, AutoDev and deployment sync')
+
+if __name__=='__main__':
+    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
+        fake=ThreadingHTTPServer(('127.0.0.1',0),Fake)
+        threading.Thread(target=fake.serve_forever,daemon=True).start()
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0))
+            port=sock.getsockname()[1]
+        folder=Path(tmp)/'logs'
+        folder.mkdir()
+        (folder/'app.log').write_text('INFO Started\nERROR Missing data password=supersecret\n')
+        proc=subprocess.Popen(['.venv/bin/python','-m','backend'],env={**os.environ,'PORT':str(port),
+            'LOGSCAN_DATA':tmp,'LOGSCAN_ROOT':str(folder)},stdout=subprocess.DEVNULL)
+        try:
+            b=pw.chromium.launch()
+            p=b.new_page()
+            time.sleep(1)
+            try:
+                test_browser(p,f'http://127.0.0.1:{port}',f'http://127.0.0.1:{fake.server_port}',str(folder))
+            except Exception:
+                print(p.locator('body').inner_text()[-750:])
+                raise
+        finally:
+            proc.terminate()
+            proc.wait()
+            fake.shutdown()

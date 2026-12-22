@@ -1,0 +1,46 @@
+# LogScan 本地数据、日志与 DSH 运行环境
+data/
+.runtime/
+logs/
+*.log
+*.log.*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# 本地配置和凭据，保留环境变量示例
+.env*
+!.env.example
+!.env.*.example
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Python 虚拟环境和缓存
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node.js 和 Vite
+node_modules/
+dist/
+.vite/
+
+# 测试报告
+.coverage
+.coverage.*
+htmlcov/
+coverage/
+playwright-report/
+test-results/
+
+# macOS 和编辑器本地文件
+.DS_Store
+.idea/
+*.swp
+*.swo

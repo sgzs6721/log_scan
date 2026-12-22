@@ -1,0 +1,292 @@
+import asyncio
+import json
+import os
+import re
+import uuid
+from contextlib import asynccontextmanager
+from datetime import date
+from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import demo
+from .integrations import AutoDev, dsh_binary, ask, diagnose, endpoint, models, payload, submit, sync_task
+from .scan import fetch, scan
+from .store import LOCAL, audit, config, db, expand, init, now, one, pack, rows, save
+
+
+def collect(sid, scope='', limit=None):
+    report = scan(sid,scope,limit)
+    with db() as c:
+        source = config(c,sid)
+        if source['auto'] and not scope:
+            candidates = [v for v in report['issues'] if c.execute("""
+              select id from issues where id=? and level='ERROR' and status='待处理'
+              and not exists(select 1 from analysis where issue=? and ts>?)""",(v,v,now()-86400)).fetchone()][:3]
+        else:
+            candidates = []
+    report['diagnosed'] = 0
+    report['errors'] = []
+    for iid in candidates:
+        try:
+            diagnose(iid)
+            report['diagnosed'] += 1
+        except Exception as e:
+            report['errors'].append(str(e))
+    return report
+
+
+def tick():
+    with db() as c:
+        sources = [expand(r) for r in c.execute("select * from config where kind='source'")]
+        for s in sources:
+            if s['enabled'] and s['interval'] and not c.execute(
+                "select 1 from scans where source=? and scope='' and ts>?",(s['id'],now()-60*s['interval'])).fetchone():
+                try:
+                    collect(s['id'])
+                except ValueError:
+                    pass
+
+
+async def schedule():
+    while True:
+        await asyncio.sleep(20)
+        try:
+            await asyncio.to_thread(tick)
+        except Exception as e:
+            with db() as c:
+                audit(c,'定时任务异常',str(e)[:160])
+
+
+@asynccontextmanager
+async def lifespan(app):
+    init()
+    demo.seed()
+    job = asyncio.create_task(schedule())
+    yield
+    job.cancel()
+
+
+app = FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+
+
+@app.middleware('http')
+async def guard(request: Request, call_next):
+    host = request.headers.get('host','')
+    if (host.split(':')[0] not in ['127.0.0.1','localhost'] or
+        urlsplit(request.headers.get('origin','http://'+host)).netloc!=host or
+        request.headers.get('sec-fetch-site')=='cross-site' or
+        (request.url.path.startswith('/api/') and request.headers.get('x-logscan')!='1')):
+        return JSONResponse({'error':'仅允许本机工作台访问'},403)
+    res = await call_next(request)
+    res.headers['Cache-Control']='no-store'
+    res.headers['Content-Security-Policy']="default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+    res.headers['X-Content-Type-Options']='nosniff'
+    return res
+
+
+@app.exception_handler(Exception)
+async def unexpected(req,exc):
+    return JSONResponse({'error':'服务执行异常，请检查配置和服务端输出'},500)
+
+
+@app.exception_handler(ValueError)
+@app.exception_handler(KeyError)
+@app.exception_handler(TypeError)
+async def invalid(req,exc):
+    return JSONResponse({'error':str(exc) if isinstance(exc,ValueError) else '请检查必填字段或上游数据格式'},400)
+
+
+def validate(c, data):
+    kind = data['kind']
+    key = 'auto' if kind=='auto' else data.get('id') or uuid.uuid4().hex
+    old = config(c,key,kind,True) if c.execute('select 1 from config where id=?',(key,)).fetchone() else {}
+    if old.get('demo') or key=='local' or (not old and data.get('id') and kind!='auto'):
+        raise ValueError('此配置无法修改')
+    def field(name, default=''):
+        return str(data.get(name,default)).strip()
+    def number(name, low, high, default):
+        value = int(data.get(name,default))
+        if not low<=value<=high:
+            raise ValueError(f'数值范围为 {low} 至 {high}')
+        return value
+    body = {'name':field('name','AutoDev')[:80]}
+    secret = ''
+    if not body['name']:
+        raise ValueError('请填写名称')
+    if kind=='project':
+        body.update(remote=field('remote'),environment=field('environment','生产'))
+        if old and body['remote']!=old['remote']:
+            for r in c.execute("select body from config where kind='source'"):
+                source = json.loads(r[0])
+                if source['project']==key and source['repos']:
+                    raise ValueError('更换项目前请先解绑各日志源的重点组件')
+    elif kind=='server':
+        body.update(host=field('host'),user=field('user'),port=number('port',1,65535,22))
+        if not all(re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,252}',body[k]) for k in ('host','user')):
+            raise ValueError('主机名或 SSH 用户名无效')
+        if old and any(body[k]!=old[k] for k in ['host','user','port']):
+            raise ValueError('为隔离读取进度，更换连接地址请新增服务器')
+    elif kind=='source':
+        project = config(c,data['project'],'project')
+        config(c,data['server'],'server')
+        if project.get('demo'):
+            raise ValueError('请先添加正式项目')
+        body.update(project=data['project'],server=data['server'],side=field('side','后端'),
+             path=field('path'),mode=field('mode','exact'),pattern=field('pattern'),zone=field('zone','Asia/Shanghai'),
+             limit=number('limit',1,8192,1024),interval=number('interval',0,1440,0),provider=field('provider'),
+             repos=data.get('repos',[]),warn=bool(data.get('warn',True)),enabled=bool(data.get('enabled',True)),auto=bool(data.get('auto')))
+        if old and any(body[k]!=old[k] for k in ['project','server','path']):
+            raise ValueError('更换项目、服务器或目录请新建日志源，原进度会保留')
+        if not Path(body['path']).is_absolute() or not 0<len(body['pattern'])<=180 or '/' in body['pattern'] or body['mode'] not in ['regex','glob','exact']:
+            raise ValueError('请填写绝对目录和不含斜杠的文件名规则')
+        if body['mode']=='regex':
+            try:
+                re.compile(body['pattern'])
+            except re.error as exc:
+                raise ValueError('正则无效：'+str(exc))
+        try:
+            ZoneInfo(body['zone'])
+        except ZoneInfoNotFoundError:
+            raise ValueError('无效时区')
+        if body['provider'] or body['auto']:
+            config(c,body['provider'],'provider')
+        if not isinstance(body['repos'],list) or (body['repos'] and not project['remote']):
+            raise ValueError('请先绑定 AutoDev 项目')
+    elif kind in ('auto','provider'):
+        body['url'] = endpoint(field('url'))
+        if kind=='auto':
+            body.update(username=field('username'))
+            if not body['username']:
+                raise ValueError('请填写 AutoDev 账号')
+        else:
+            body.update(model=field('model'),engine=field('engine','direct'))
+            if body['engine'] not in ('dsh','direct'):
+                raise ValueError('无效调用方式')
+        if body['url']==old.get('url') and body.get('username')==old.get('username'):
+            secret = old['secret']
+        secret = data.get('secret') or secret
+        if not secret:
+            raise ValueError('首次配置或更换地址、账号时请重新填写凭据')
+    else:
+        raise ValueError('未知配置')
+    return key,kind,body,secret
+
+
+@app.post('/api/config/{action}')
+def configure(action:str,data:dict):
+    with db() as c:
+        key,kind,body,secret = validate(c,data)
+        if action=='save':
+            if kind=='provider' and not body['model']:
+                raise ValueError('请选择或输入模型 ID')
+            save(c,key,kind,body,secret)
+            audit(c,'保存配置',body['name'])
+            return {'id':key}
+        if action=='probe' and kind=='source':
+            server = config(c,body['server'])
+            return {'files':fetch(body,server,{},0)}
+    private = dict(body,secret=secret)
+    if kind=='provider' and action=='models':
+        return {'models':models(private)}
+    if kind=='provider' and action=='probe':
+        ask(private,'请只回复 OK')
+        return {'ok':True}
+    if kind=='auto' and action=='probe':
+        return AutoDev(private).options()
+    raise ValueError('不支持的操作')
+
+
+@app.post('/api/remove')
+def remove(data:dict):
+    with db() as c:
+        key=data['id']
+        item=config(c,key)
+        if key=='local' or item.get('demo'):
+            raise ValueError('内置配置不能删除')
+        for r in c.execute("select body from config where kind='source'"):
+            s=json.loads(r[0])
+            if key in (s['server'],s['project'],s['provider']):
+                raise ValueError('仍有关联日志源，请先解除绑定')
+        if c.execute('select 1 from scans where source=?',(key,)).fetchone():
+            raise ValueError('已有读取历史，请停用日志源以保留审计记录')
+        c.execute('delete from config where id=?',(key,))
+        audit(c,'移除配置',item['name'])
+    return {}
+
+
+@app.get('/api/state')
+def state(hours:int=24, demoMode:bool=True, project:str='', until:int=0):
+    if hours not in [1,6,24,168,720]:
+        raise ValueError('时间范围不正确')
+    end = until or now()
+    start = end-hours*3600
+    with db() as c:
+        configs=[expand(r) for r in c.execute('select * from config')]
+        active = [s['id'] for s in configs if s['kind']=='source' and bool(s.get('demo'))==demoMode and
+                  (not project or project==s['project'])]
+        args = pack(active)
+        health = rows(c,'''select source,state,ts,error,lines,bytes from scans where id in
+            (select max(id) from scans where scope='' and source in
+            (select value from json_each(?)) group by source)''',args)
+        scans = rows(c,"select * from scans where source in (select value from json_each(?)) order by id desc limit 200",args)
+        issues = rows(c,"""select i.*,count(*) as count,max(e.ts) as recent,
+               (select state from analysis a where a.issue=i.id order by id desc limit 1) as ai
+               from events e join issues i on e.issue=i.id where e.ts>? and e.ts<=?
+               and i.source in (select value from json_each(?)) group by i.id order by recent desc""",start,end,args)
+        counts = rows(c,"""select (e.ts-?-1)/? as bucket,i.level,count(*) as n,sum(i.status='待处理') as pending
+            from events e join issues i on e.issue=i.id where e.ts>? and e.ts<=?
+            and i.source in (select value from json_each(?)) group by bucket,i.level""",
+            start,hours*75,start,end,args)
+        tasks=rows(c,"""select t.*,i.source,i.title from tasks t join issues i on t.issue=i.id
+                where i.source in (select value from json_each(?)) order by t.id desc limit 200""",args)
+        return dict(configs=configs,health=health,issues=issues,counts=counts,scans=scans,tasks=tasks,start=start,end=end,
+          audit=rows(c,'select * from audit order by id desc limit 100'),
+          local=os.getenv('LOGSCAN_ROOT',str(LOCAL)),dsh=dsh_binary())
+
+
+@app.post('/api/scan')
+def manual(data:dict):
+    scope=data.get('date','')
+    if scope:
+        scope=date.fromisoformat(scope).isoformat()
+    limit=int(data.get('limit') or 0)
+    if not 0<=limit<=8192:
+        raise ValueError('上限为 8192 KiB')
+    return collect(data['id'],scope,limit)
+
+
+@app.get('/api/issue/{iid}')
+def detail(iid:str,page:int=0):
+    with db() as c:
+        return dict(issue=one(c,'select * from issues where id=?',iid),
+                    events=rows(c,'select * from events where issue=? order by ts desc limit 20 offset ?',iid,max(page,0)*20),
+                    history=rows(c,'select * from analysis where issue=? order by id desc limit 50',iid))
+
+
+@app.post('/api/issue/{iid}/{action}')
+def change(iid:str,action:str,data:dict):
+    if action=='diagnose':
+        return diagnose(iid,data.get('provider'),data.get('model'),data.get('engine'))
+    if action=='submit':
+        return submit(iid,data)
+    with db() as c:
+        if action=='preview':
+            return dict(preview=payload(c,iid,data),url=config(c,'auto')['url'])
+        if action=='update' and data['status'] in ['待处理','处理中','已解决','已忽略']:
+            c.execute('update issues set status=?,note=? where id=?',(data['status'],data.get('note','')[:2000],iid))
+            audit(c,data['status'],iid)
+            return {}
+    raise ValueError('不支持的操作')
+
+
+@app.post('/api/sync')
+def sync(data:dict):
+    return sync_task(data['id'],data.get('bind',''))
+
+
+app.mount('/',StaticFiles(directory='opendesign/mockups/log-scan/dist',html=True,check_dir=False))
