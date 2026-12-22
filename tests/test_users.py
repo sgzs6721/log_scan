@@ -56,9 +56,41 @@ class Accounts(unittest.TestCase):
         return self.cookie.split(';')[0]
 
     def create(self):
-        admin = self.login('logscan', self.password)
+        admin = self.login('admin', self.password)
         self.request('users', dict(username='Alice', password=self.initial), admin)
         return admin, self.login('alice', self.initial)
+
+    def test_admin_rename_preserves_session_and_preferences(self):
+        admin, member = self.create()
+        self.request('auth/theme', {'theme':'light'}, admin)
+        with self.store.db() as c:
+            c.execute("update users set username='logscan' where username='admin'")
+            c.execute("update sessions set username='logscan' where username='admin'")
+            original = dict(c.execute("select * from users where username='logscan'").fetchone())
+        self.auth.init_accounts()
+        self.auth.init_accounts()
+        user = self.request('auth/session', cookie=admin)['user']
+        self.assertEqual((user['username'],user['theme'],user['admin']), ('admin','light',True))
+        self.assertEqual(self.request('auth/session', cookie=member)['user']['username'],'alice')
+        self.assertEqual(len(self.request('users', cookie=admin)), 2)
+        with self.store.db() as c:
+            migrated = dict(c.execute("select * from users where username='admin'").fetchone())
+            self.assertTrue(migrated == dict(original, username='admin'))
+            self.assertEqual(c.execute("select count(*) from audit where action='管理员改名'").fetchone()[0],1)
+        self.login('logscan',self.password,401)
+        self.login('admin',self.password)
+
+    def test_admin_name_conflict_rolls_back(self):
+        self.create()
+        with self.store.db() as c:
+            c.execute("update users set username='logscan' where username='alice'")
+            c.execute("update sessions set username='logscan' where username='alice'")
+            before = [tuple(r) for r in c.execute("select * from users order by username")]
+        with self.assertRaisesRegex(RuntimeError, 'admin 账号已存在'):
+            self.auth.init_accounts()
+        with self.store.db() as c:
+            self.assertTrue(before == [tuple(r) for r in c.execute("select * from users order by username")])
+            self.assertEqual(c.execute("select count(*) from sessions where username='logscan'").fetchone()[0],1)
 
     def test_admin_and_authorization(self):
         for path in ['state','users','issue/abc']:
@@ -66,13 +98,13 @@ class Accounts(unittest.TestCase):
         self.request('config/save', {}, expected=401)
         self.request('auth/session', marker='', expected=403)
         admin, member = self.create()
-        self.assertEqual([x['username'] for x in self.request('users',cookie=admin)], ['logscan','alice'])
-        for name in ['alice','LOGSCAN','a/b','a']:
+        self.assertEqual([x['username'] for x in self.request('users',cookie=admin)], ['admin','alice'])
+        for name in ['alice','ADMIN','LOGSCAN','a/b','a']:
             self.request('users', dict(username=name,password=self.initial), admin,400)
         self.request('users', dict(username='bob',password=self.initial,admin=True),admin,400)
         self.request('users', dict(username='bob',password='short'),admin,400)
         for path in ['users/status','users/reset']:
-            self.request(path,dict(username='LogScan',enabled=False,password=self.new),admin,400)
+            self.request(path,dict(username='AdMiN',enabled=False,password=self.new),admin,400)
         self.request('state', cookie=member, expected=403)
         self.request('auth/password',dict(currentPassword=self.new,password=self.initial),member,400)
         self.request('auth/password',dict(currentPassword=self.initial,password=self.initial),member,400)
@@ -105,14 +137,14 @@ class Accounts(unittest.TestCase):
         member = self.login('alice',self.new)
         self.request('auth/logout',{},member)
         self.request('auth/password',{},member,401)
-        other = self.login('logscan',self.password)
+        other = self.login('admin',self.password)
         self.request('auth/password',dict(currentPassword=self.password,password=self.new),admin)
         self.request('state',cookie=other,expected=401)
         self.request('state',cookie=admin,expected=401)
         with self.assertRaises(ValueError):
             self.auth.bootstrap(self.password)
-        self.login('logscan', self.password,401)
-        self.login('logscan', self.new)
+        self.login('admin', self.password,401)
+        self.login('admin', self.new)
         with self.store.db() as c:
             for table in ['users','sessions','audit']:
                 records = str(self.store.rows(c, 'select * from '+table))
@@ -121,10 +153,10 @@ class Accounts(unittest.TestCase):
 
     def test_https_expiry_and_throttling(self):
         for i in range(11):
-            self.login('logscan','bad',401 if i<10 else 429)
+            self.login('admin','bad',401 if i<10 else 429)
         self.auth._failures.clear()
         self.auth.HTTPS = True
-        admin = self.login('logscan',self.password,marker='v2-1')
+        admin = self.login('admin',self.password,marker='v2-1')
         for flag in ['HttpOnly','Secure','SameSite=lax']:
             self.assertIn(flag,self.cookie)
         self.request('state',cookie=admin,marker='v2-1')
@@ -133,7 +165,7 @@ class Accounts(unittest.TestCase):
         self.request('state',cookie=admin,expected=401,marker='v2-1')
 
     def test_theme_migration_preserves_active_sessions(self):
-        admin = self.login('logscan', self.password)
+        admin = self.login('admin', self.password)
         with self.store.db() as c:
             c.execute('alter table users drop column theme')
         self.auth.init_accounts()
@@ -143,7 +175,7 @@ class Accounts(unittest.TestCase):
         self.request('auth/theme', {'theme':'light'}, admin)
         self.auth.init_accounts()
         self.assertEqual(preference(admin), 'light')
-        second = self.login('logscan', self.password)
+        second = self.login('admin', self.password)
         self.assertEqual(preference(second), 'light')
         self.request('auth/theme', {'theme':'dark'}, second)
         self.assertEqual(preference(admin), 'dark')
@@ -153,7 +185,7 @@ class Accounts(unittest.TestCase):
         admin, member = self.create()
         self.request('auth/password',dict(currentPassword=self.initial,password=self.new),member)
         member = self.login('alice',self.new)
-        for data in [{}, {'theme':'auto'}, {'theme':True}, {'theme':'light','username':'logscan'}]:
+        for data in [{}, {'theme':'auto'}, {'theme':True}, {'theme':'light','username':'admin'}]:
             self.request('auth/theme', data, member, 400)
         self.request('auth/theme', {'theme':'light'}, member)
         self.assertEqual(self.request('auth/session',cookie=admin)['user']['theme'], 'dark')
@@ -163,7 +195,7 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.request('auth/session',cookie=self.login('alice',self.new))['user']['theme'], 'light')
 
     def test_eight_character_password_boundary(self):
-        admin = self.login('logscan',self.password)
+        admin = self.login('admin',self.password)
         for bad in ['1234567', ' '*8, 'x'*129]:
             self.request('users',dict(username='test',password=bad),admin,400)
         self.request('users',dict(username='test',password='eight001'),admin)
@@ -175,4 +207,4 @@ class Accounts(unittest.TestCase):
         self.request('users/reset',dict(username='test',password='eight003'),admin)
         self.login('test','eight003')
         self.request('auth/password',dict(currentPassword=self.password,password='eight004'),admin)
-        self.login('logscan','eight004')
+        self.login('admin','eight004')

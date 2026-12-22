@@ -16,7 +16,8 @@ from fastapi.responses import JSONResponse
 
 from .store import audit, db, now, rows
 
-ADMIN = 'logscan'
+ADMIN = 'admin'
+LEGACY_ADMIN = 'logscan'
 HTTPS = os.getenv('LOGSCAN_HTTPS') == '1'
 COOKIE = '__Host-logscan' if HTTPS else 'logscan_session'
 LIFETIME = 12 * 3600
@@ -40,7 +41,15 @@ def init_accounts():
                 digest text primary key, username text not null, expires integer not null);
             create index if not exists user_sessions on sessions(username);
         """)
-        # Apply the same additive migration to fresh and existing installations.
+        c.execute('begin immediate')
+        if c.execute('select 1 from users where username=?', (LEGACY_ADMIN,)).fetchone():
+            if c.execute('select 1 from users where lower(username)=?', (ADMIN,)).fetchone():
+                raise RuntimeError('管理员改名失败，admin 账号已存在，请先处理同名账号')
+            # Keep the original password, preferences and active sessions together.
+            c.execute('update users set username=? where username=?', (ADMIN, LEGACY_ADMIN))
+            c.execute('update sessions set username=? where username=?', (ADMIN, LEGACY_ADMIN))
+            if c.execute("select 1 from sqlite_master where type='table' and name='audit'").fetchone():
+                audit(c, '管理员改名', f'{LEGACY_ADMIN} → {ADMIN}')
         if 'theme' not in {row['name'] for row in c.execute('pragma table_info(users)')}:
             c.execute("""alter table users add column theme text not null default 'dark'
                          check(theme in ('dark','light'))""")
@@ -240,8 +249,8 @@ def users():
 @router.post('/users')
 def create(data: dict):
     name = username(data)
-    if name == ADMIN or data.get('admin') or data.get('role'):
-        raise ValueError('仅支持新增普通用户，logscan 为保留账号')
+    if name in (ADMIN, LEGACY_ADMIN) or data.get('admin') or data.get('role'):
+        raise ValueError(f'仅支持新增普通用户，{ADMIN} 和 {LEGACY_ADMIN} 为保留账号')
     encoded = password_hash(data.get('password'))
     with db() as c:
         try:
@@ -276,11 +285,11 @@ def manage(action: str, data: dict):
 
 
 if __name__ == '__main__':
-    password = getpass.getpass(f'设置 logscan 管理员密码（{MIN_PASSWORD} 至 {MAX_PASSWORD} 个字符） ') if sys.stdin.isatty() else sys.stdin.readline().rstrip('\n')
+    password = getpass.getpass(f'设置 {ADMIN} 管理员密码（{MIN_PASSWORD} 至 {MAX_PASSWORD} 个字符） ') if sys.stdin.isatty() else sys.stdin.readline().rstrip('\n')
     if sys.stdin.isatty() and password != getpass.getpass('再次输入密码 '):
         sys.exit('两次密码输入不一致')
     try:
         bootstrap(password)
     except ValueError as exc:
         sys.exit(str(exc))
-    print('logscan 管理员已初始化')
+    print(f'{ADMIN} 管理员已初始化')
