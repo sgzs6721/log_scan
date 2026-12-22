@@ -10,10 +10,11 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import demo
+from . import auth, demo
 from .integrations import AI_LIMITS, AutoDev, dsh_binary, ask, diagnose, endpoint, models, payload, submit, sync_task
 from .scan import fetch, scan
 from .store import LOCAL, audit, config, db, expand, init, now, one, pack, rows, save
@@ -65,6 +66,7 @@ async def schedule():
 @asynccontextmanager
 async def lifespan(app):
     init()
+    auth.init_accounts()
     demo.seed()
     job = asyncio.create_task(schedule())
     yield
@@ -72,21 +74,31 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app.include_router(auth.router)
 
 
 @app.middleware('http')
 async def guard(request: Request, call_next):
     host = request.headers.get('host','')
+    api = request.scope['path'].startswith('/api/')
+    markers = ('1', 'v2-1') if auth.HTTPS else ('1',)
     if (host.split(':')[0] not in ['127.0.0.1','localhost'] or
         urlsplit(request.headers.get('origin','http://'+host)).netloc!=host or
         request.headers.get('sec-fetch-site')=='cross-site' or
-        (request.url.path.startswith('/api/') and request.headers.get('x-logscan')!='1')):
+        (api and request.headers.get('x-logscan') not in markers)):
         return JSONResponse({'error':'仅允许本机工作台访问'},403)
-    res = await call_next(request)
+    res = await asyncio.to_thread(auth.authorize, request) if api else None
+    if res is None:
+        res = await call_next(request)
     res.headers['Cache-Control']='no-store'
     res.headers['Content-Security-Policy']="default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
     res.headers['X-Content-Type-Options']='nosniff'
     return res
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(req, exc):
+    return JSONResponse({'error':'请求参数格式不正确'}, 422)
 
 
 @app.exception_handler(Exception)
@@ -220,6 +232,15 @@ def remove(data:dict):
 
 
 @app.get('/api/state')
+def workspace(request: Request, hours:int=24, demoMode:bool=True, project:str='', until:int=0):
+    data = state(hours, demoMode, project, until)
+    if request.state.user['admin']:
+        return data
+    configs = [{k: item[k] for k in ('id','name','kind','demo','project','side') if k in item}
+               for item in data['configs'] if item['kind'] in ('project','source')]
+    return dict(configs=configs, **{k:data[k] for k in ('issues','counts','start','end','health','scans')})
+
+
 def state(hours:int=24, demoMode:bool=True, project:str='', until:int=0):
     if hours not in [1,6,24,168,720]:
         raise ValueError('时间范围不正确')

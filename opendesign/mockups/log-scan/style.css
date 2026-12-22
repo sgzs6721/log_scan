@@ -1122,3 +1122,155 @@ p {
 .dialog .message svg {
   flex-shrink: 0;
 }
+
+.account .identity {
+  flex: 1;
+  text-align: left;
+  gap: 9px;
+  padding: 0;
+}
+.identity b {
+  flex: none;
+}
+.identity span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account .signout {
+  width: 34px;
+  justify-content: center;
+  padding: 0;
+}
+.loginShell {
+  display: grid;
+  min-height: 100dvh;
+  padding: 24px 16px;
+  place-items: center;
+}
+.loginCard {
+  width: min(408px, 100%);
+  padding: clamp(22px, 6vw, 36px);
+  display: grid;
+  gap: 20px;
+}
+.loginCard .logo {
+  height: auto;
+  padding: 0;
+}
+.loginCard h1 {
+  font-size: 20px;
+}
+.accountForm .row {
+  justify-content: flex-end;
+  overflow-wrap: anywhere;
+}
+.accountForm button,
+.profile button,
+.loginCard button,
+.members .primary {
+  min-height: 44px;
+}
+.accountForm .message {
+  border-radius: 8px;
+}
+.secretField {
+  position: relative;
+  margin-top: 6px;
+}
+.secretField input {
+  width: 100%;
+  padding-right: 48px;
+}
+.secretField .plain {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 44px;
+  min-height: 100%;
+}
+button.danger {
+  background: #a8303f;
+  border-color: #d85361;
+}
+.profile {
+  display: flex;
+  align-items: center;
+  padding: 21px;
+  gap: 14px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.profile .grow {
+  flex-basis: 180px;
+}
+.profile .avatar {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  background: #1b3934;
+  color: var(--green);
+  border-radius: 50%;
+}
+.profile h2 {
+  margin-bottom: 4px;
+}
+.members .heading {
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-block: 18px;
+}
+.members .search {
+  max-width: 260px;
+}
+.members tbody tr {
+  cursor: auto;
+}
+.members td:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 240px;
+}
+.members .self {
+  display: inline-block;
+  margin-left: 8px;
+  background: #1b3934;
+  color: var(--green);
+  font-size: 12px;
+  padding: 1px 7px;
+  border-radius: 5px;
+}
+@media (min-width: 961px) {
+  .mini .account .signout {
+    display: none;
+  }
+}
+@media (max-width: 750px) {
+  .profile {
+    padding: 16px;
+  }
+  .profile .row {
+    width: 100%;
+  }
+  .profile button {
+    flex: 1;
+  }
+  .members .search {
+    order: 3;
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .members td:first-child {
+    width: 100%;
+    max-width: none;
+  }
+  .members td:nth-child(4)::after {
+    content: none;
+  }
+  .members td:nth-child(5) {
+    width: 100%;
+  }
+  .members .plain {
+    min-height: 44px;
+  }
+}

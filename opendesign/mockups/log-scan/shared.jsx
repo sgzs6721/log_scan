@@ -10,6 +10,8 @@ export async function api(path, data) {
     headers: { "X-LogScan": "1", "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
+  if (response.status === 401 && path !== "auth/login")
+    window.dispatchEvent(new Event("sessionExpired"));
   const result = await response.json();
   if (!response.ok) throw Error(result.error || "请求失败，请检查参数");
   return result;

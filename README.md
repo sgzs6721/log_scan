@@ -1,10 +1,10 @@
 # LogScan 日志分析平台
 
-LogScan 面向维护多个前后端项目的开发者。当前实现是单机、单管理员的工作台。它从本机或 SSH 服务器读取日志文件，在本地过滤、脱敏和聚合异常，把选定的样本交给模型诊断。修复任务通过已有的 AutoDev 接口创建，审核、推送和 Orbit 发布仍由 AutoDev 管理。
+LogScan 面向维护多个前后端项目的开发者。工作台支持一个内置管理员和多个普通用户。它从本机或 SSH 服务器读取日志文件，在本地过滤、脱敏和聚合异常，把选定的样本交给模型诊断。修复任务通过已有的 AutoDev 接口创建，审核、推送和 Orbit 发布仍由 AutoDev 管理。
 
 ## 运行
 
-本机已安装依赖时，在项目根目录执行 `npm start`，打开 [工作台](http://127.0.0.1:8787)。修改界面后执行 `npm run build` 并刷新浏览器。服务未启动时也可以直接使用 `npm run dev` 构建并启动。首次访问默认显示演示空间，可从右上角切换到正式空间。
+首次运行时先在项目根目录执行 `.venv/bin/python -m backend.auth`，按提示设置 `logscan` 的管理员密码。已初始化的环境无需再次执行。随后执行 `npm start`，打开 [工作台](http://127.0.0.1:8787)。修改界面后执行 `npm run build` 并刷新浏览器。服务未启动时也可以直接使用 `npm run dev` 构建并启动。首次访问默认显示演示空间，可从右上角切换到正式空间。
 
 在新环境中准备 Python 3.11、uv、Node 22 或更高版本、npm 和 OpenSSH 客户端，然后执行
 
@@ -12,6 +12,7 @@ LogScan 面向维护多个前后端项目的开发者。当前实现是单机、
 uv venv --python 3.11
 uv pip install -r requirements.lock
 npm ci
+.venv/bin/python -m backend.auth
 npm run dev
 ```
 
@@ -19,6 +20,7 @@ npm run dev
 | --- | --- |
 | PORT | 8787，仅绑定 127.0.0.1 |
 | LOGSCAN_DATA | 项目根目录下的 data，保存 SQLite、密钥和示例文件 |
+| LOGSCAN_HTTPS | 经受信 HTTPS 代理访问时设为 1，启用 Secure Cookie，并从代理覆盖的 X-Forwarded-For 获取客户端地址 |
 | LOGSCAN_ROOT | 数据目录中的 logs，正式空间本地可读的日志根目录 |
 | LOGSCAN_DSH_BIN | 可执行文件绝对路径。也识别 AUTODEV_DSH_BIN，最后尝试项目的 .runtime/dsh/node_modules/.bin/dsh |
 | LOGSCAN_DSH_CONCURRENCY | DSH 最大并发数，取值为 1 至 8 |
@@ -32,7 +34,14 @@ DSH 为可选组件。当前 Mac 已在项目私有目录装好，不改变全�
 npm install --prefix .runtime/dsh --ignore-scripts --save-exact @deepseek-ai/dsh@0.3.0-rc.4 node-bin-darwin-arm64@24.24.0
 ```
 
-请只启动一个后端进程，避免重复调度。该版本没有多人登录、角色隔离和公网入口，适用于可信本机。不要把服务通过反向代理暴露给其他人。数据目录应仅允许服务账号访问。密钥和数据库在同一台机器，备份时应分开加密保管。丢失 secret.key 会使已保存的凭据无法解密。
+请只启动一个后端进程，避免重复调度。后端只应监听本机或受保护的 Unix 套接字。数据目录应仅允许服务账号访问。密钥和数据库在同一台机器，备份时应分开加密保管。丢失 secret.key 会使已保存的凭据无法解密。
+
+## 用户管理
+
+- 内置管理员 `logscan` 在「系统配置 → 用户管理」创建普通用户、重置初始密码或停用账号。用户名为 3 至 32 位，统一转为小写。密码需为 12 至 128 个字符。请用安全渠道传递初始密码。
+- 普通用户首次登录及重置密码后必须先改密。用户可查看所有项目的监控概览、异常详情、已有诊断和读取记录，包括日志样本和文件路径。请仅为可以访问这些项目的人开通账号。配置管理、主动采集、调用模型、修复任务及操作审计均限管理员使用。
+- 点击侧栏底部的账号或「用户管理 → 修改密码」，输入当前密码和新密码。改密、重置密码、停用账号会注销该账号所有会话。登录会话最长 12 小时。账号操作计入审计。密码以独立随机盐的 PBKDF2-SHA256 摘要保存，管理员无法查看原密码。
+- 初始化命令只允许创建一次管理员，需与服务使用同一 `LOGSCAN_DATA`。不提供网页注册或默认密码。部署到 HTTPS 时应启用 `LOGSCAN_HTTPS=1`，代理校验本站 Origin、覆盖 X-Forwarded-For、将 Host 设为 127.0.0.1 并清除通过校验的 Origin。代理端使用 `proxy_set_header X-LogScan "v2-$http_x_logscan";`，浏览器仍发送 `X-LogScan: 1`。旧版后端会拒绝新版标记，回退到没有内置登录的旧版本前须先恢复入口认证。
 
 ## 十分钟接入一个项目
 

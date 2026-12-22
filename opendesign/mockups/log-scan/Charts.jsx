@@ -258,13 +258,15 @@ export default function Charts({ d, choose, filter }) {
         <section className="panel">
           <div className="heading">
             <h2>项目异常分布</h2>
-            <button
-              className="plain"
-              aria-label="项目管理"
-              onClick={() => choose(null)}
-            >
-              <ChevronRight size={18} />
-            </button>
+            {d.admin && (
+              <button
+                className="plain"
+                aria-label="项目管理"
+                onClick={() => choose(null)}
+              >
+                <ChevronRight size={18} />
+              </button>
+            )}
           </div>
           {ring.length ? (
             <div className="distribution">

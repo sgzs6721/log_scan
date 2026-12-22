@@ -23,12 +23,15 @@ import {
   Layers,
   PanelLeft,
   ShieldCheck,
+  UsersRound,
+  LogOut,
   Activity,
 } from "lucide-react";
 import "@fontsource/fira-sans/latin-500.css";
 import "@fontsource/fira-sans/latin-600.css";
 import "@fontsource/fira-code/latin-400.css";
 import "./style.css";
+import { Session, Accounts, Brand } from "./Accounts";
 import Charts from "./Charts";
 import { names, Config, Scan, Repair } from "./Forms";
 import {
@@ -54,6 +57,7 @@ const nav = [
   ["provider", "AI 设置", Sparkles],
   ["auto", "自动化集成", Plug],
   ["audit", "操作审计", ShieldCheck],
+  ["users", "用户管理", UsersRound],
 ];
 const taskNames = {
   success: "成功",
@@ -152,7 +156,11 @@ function IssueList({ d, short, open, all, initial }) {
                   <td>
                     <button className="plain ai">
                       <Sparkles />
-                      {i.ai === "完成" ? "查看诊断" : "AI 分析"}
+                      {i.ai === "完成"
+                        ? "查看诊断"
+                        : d.admin
+                          ? "AI 分析"
+                          : "查看详情"}
                     </button>
                   </td>
                 </tr>
@@ -201,93 +209,108 @@ function Issue({ d, item, run, busy, open }) {
           {time(item.last, true)}
         </small>
       </div>
-      <div className="row">
-        <Select
-          label="处理状态"
-          value={status}
-          onChange={mark}
-          options={statuses}
-        />
-        <input
-          className="grow"
-          aria-label="处理备注"
-          placeholder="处理备注"
-          value={note}
-          onChange={(e) => write(e.target.value)}
-        />
-        <button
-          onClick={() =>
-            run(async () => {
-              await api(url + "/update", { status, note });
-              await load();
-            })
-          }
-        >
-          <Check />
-          保存
-        </button>
-      </div>
-      <h3>AI 诊断</h3>
-      {s.demo ? (
-        <small>演示模式仅运行本地规则，不向外部传送数据。</small>
+      {d.admin ? (
+        <>
+          <div className="row">
+            <Select
+              label="处理状态"
+              value={status}
+              onChange={mark}
+              options={statuses}
+            />
+            <input
+              className="grow"
+              aria-label="处理备注"
+              placeholder="处理备注"
+              value={note}
+              onChange={(e) => write(e.target.value)}
+            />
+            <button
+              onClick={() =>
+                run(async () => {
+                  await api(url + "/update", { status, note });
+                  await load();
+                })
+              }
+            >
+              <Check />
+              保存
+            </button>
+          </div>
+          <h3>AI 诊断</h3>
+          {s.demo ? (
+            <small>演示模式仅运行本地规则，不向外部传送数据。</small>
+          ) : (
+            <>
+              <div className="cols">
+                <Select
+                  label="供应商"
+                  value={provider}
+                  onChange={(id) => {
+                    choose(id);
+                    change(d.map[id].model);
+                    mode(d.map[id].engine);
+                  }}
+                  options={
+                    d.providers.length
+                      ? options(d.providers)
+                      : [["", "请先配置供应商"]]
+                  }
+                />
+                <Select
+                  label="诊断方式"
+                  value={engine}
+                  onChange={mode}
+                  options={[
+                    ["direct", "模型直连"],
+                    ["dsh", "DSH Agent"],
+                  ]}
+                />
+              </div>
+              <label>
+                模型 ID
+                <input value={model} onChange={(e) => change(e.target.value)} />
+              </label>
+              <small>
+                本次将向所选模型发送最近 3 条脱敏样本，请先核对内容。
+              </small>
+            </>
+          )}
+          <div className="row">
+            <button
+              className="primary"
+              disabled={!s.demo && !provider}
+              onClick={() =>
+                run(async () => {
+                  try {
+                    await api(url + "/diagnose", { provider, model, engine });
+                  } finally {
+                    await load();
+                  }
+                })
+              }
+            >
+              <Sparkles />
+              开始分析
+            </button>
+            {!s.demo && info.history.some((a) => a.state === "完成") && (
+              <button onClick={() => open("repair", { id: item.id })}>
+                <GitPullRequest />
+                发起修复
+              </button>
+            )}
+          </div>
+        </>
       ) : (
         <>
-          <div className="cols">
-            <Select
-              label="供应商"
-              value={provider}
-              onChange={(id) => {
-                choose(id);
-                change(d.map[id].model);
-                mode(d.map[id].engine);
-              }}
-              options={
-                d.providers.length
-                  ? options(d.providers)
-                  : [["", "请先配置供应商"]]
-              }
-            />
-            <Select
-              label="诊断方式"
-              value={engine}
-              onChange={mode}
-              options={[
-                ["direct", "模型直连"],
-                ["dsh", "DSH Agent"],
-              ]}
-            />
+          <div className="row">
+            <Badge status={item.status} />
+            {item.note}
           </div>
-          <label>
-            模型 ID
-            <input value={model} onChange={(e) => change(e.target.value)} />
-          </label>
-          <small>本次将向所选模型发送最近 3 条脱敏样本，请先核对内容。</small>
+          <h3>诊断记录</h3>
+          {!info.history.length && <small>暂无诊断记录</small>}
         </>
       )}
-      <div className="row">
-        <button
-          className="primary"
-          disabled={!s.demo && !provider}
-          onClick={() =>
-            run(async () => {
-              try {
-                await api(url + "/diagnose", { provider, model, engine });
-              } finally {
-                await load();
-              }
-            })
-          }
-        >
-          <Sparkles />
-          开始分析
-        </button>
-        {!s.demo && info.history.some((a) => a.state === "完成") && (
-          <button onClick={() => open("repair", { id: item.id })}>
-            <GitPullRequest />
-            发起修复
-          </button>
-        )}
-      </div>
       {info.history.map((a, i) => (
         <details key={a.id} open={i === 0}>
           <summary>
@@ -430,9 +453,11 @@ function Management({ d, tab, open, go, run, busy }) {
                   )
                   .join("\n")}
             </pre>
-            <button onClick={() => open("scan", { id: r.source })}>
-              读取此源
-            </button>
+            {d.admin && (
+              <button onClick={() => open("scan", { id: r.source })}>
+                读取此源
+              </button>
+            )}
           </details>
         ))}
       </section>
@@ -542,8 +567,11 @@ function Management({ d, tab, open, go, run, busy }) {
     </section>
   );
 }
-function App() {
-  const [tab, switchTab] = useState(location.hash.slice(1) || "home"),
+function App({ user, logout, changed, logoutError }) {
+  const menus = user.admin
+    ? nav
+    : nav.filter(([key]) => ["home", "issues", "scans", "users"].includes(key));
+  const [requested, switchTab] = useState(location.hash.slice(1) || "home"),
     [mobile, toggle] = useState(false),
     [mini, fold] = useState(false);
   const [demo, mode] = useState(localStorage.mode !== "real"),
@@ -558,7 +586,8 @@ function App() {
     [toast, say] = useState(""),
     [initial, preset] = useState("");
   const seq = useRef(0);
-  const page = nav.find((v) => v[0] === tab) || nav[0];
+  const page = menus.find((v) => v[0] === requested) || menus[0];
+  const tab = page[0];
   const dashboard = ["home", "issues"].includes(tab);
   function go(t, filter = "") {
     location.hash = t;
@@ -600,6 +629,7 @@ function App() {
         until,
     );
     if (seq.current !== ticket) return;
+    r.admin = user.admin;
     r.map = Object.fromEntries(r.configs.map((v) => [v.id, v]));
     const by = (k) => r.configs.filter((v) => v.kind === k);
     r.projects = by("project").filter((p) => !!p.demo === demo);
@@ -642,7 +672,7 @@ function App() {
     fn();
     const id = setInterval(fn, 30000);
     return () => clearInterval(id);
-  }, [demo, hours, project, date, dashboard]);
+  }, [demo, hours, project, date, dashboard, tab === "users"]);
   useEffect(() => {
     if (toast) {
       const id = setTimeout(() => say(""), 3500);
@@ -662,22 +692,13 @@ function App() {
     <div className={"app " + (mobile ? "mobile " : "") + (mini ? "mini" : "")}>
       {mobile && <div className="scrim" onClick={() => toggle(false)} />}
       <aside>
-        <div className="logo">
-          <svg width="34" height="34" viewBox="0 0 36 36" fill="none">
-            <path
-              d="M4 11V7Q4 4 7 4H14M22 4H29Q32 4 32 7V11M4 25V29Q4 32 7 32H14M22 32H29Q32 32 32 29V25M2 18H10L14 11L20 25L24 18H34"
-              stroke="currentColor"
-              strokeWidth="3.2"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-            />
-          </svg>
-          <span>LogScan</span>
-        </div>
+        <Brand />
         <nav>
-          {nav.map(([key, name, Icon], i) => (
+          {menus.map(([key, name, Icon], i) => (
             <React.Fragment key={key}>
-              {[0, 4, 6].includes(i) && (
+              {["home", "project", user.admin ? "provider" : "users"].includes(
+                key,
+              ) && (
                 <small>
                   {i === 0 ? "工作空间" : i === 4 ? "资源管理" : "系统配置"}
                 </small>
@@ -704,10 +725,25 @@ function App() {
             <span>使用指南</span>
           </button>
           <div className="account">
-            <b>LS</b>
-            <span>
-              本地管理员<small>Local Workspace</small>
-            </span>
+            <button
+              className="plain identity"
+              title={user.username}
+              onClick={() => go("users")}
+            >
+              <b>{user.username.slice(0, 2).toUpperCase()}</b>
+              <span>
+                {user.username}
+                <small>{user.admin ? "管理员" : "普通用户"}</small>
+              </span>
+            </button>
+            <button
+              className="plain signout"
+              title="退出登录"
+              aria-label="退出登录"
+              onClick={logout}
+            >
+              <LogOut />
+            </button>
           </div>
         </div>
       </aside>
@@ -799,7 +835,7 @@ function App() {
                   )}
                 </>
               )}
-              {(dashboard || tab === "scans") && (
+              {user.admin && (dashboard || tab === "scans") && (
                 <button
                   className="primary"
                   onClick={() =>
@@ -810,7 +846,7 @@ function App() {
                   {d.sources.length ? "读取日志" : "接入项目"}
                 </button>
               )}
-              {names[tab] && !(tab === "auto" && d.map.auto) && (
+              {user.admin && names[tab] && !(tab === "auto" && d.map.auto) && (
                 <button className="primary" onClick={add}>
                   <Plus />
                   添加{names[tab]}
@@ -818,6 +854,11 @@ function App() {
               )}
             </div>
           </div>
+          {logoutError && (
+            <div className="message red" role="alert">
+              {logoutError}
+            </div>
+          )}
           {error && !modal && (
             <div role="alert" className="message red">
               {error}
@@ -843,7 +884,14 @@ function App() {
               filter={(v) => go("issues", v)}
             />
           )}
-          {dashboard ? (
+          {tab === "users" ? (
+            <Accounts
+              user={user}
+              logout={logout}
+              changed={changed}
+              revision={d.end}
+            />
+          ) : dashboard ? (
             <IssueList
               key={tab + initial}
               d={d}
@@ -888,7 +936,12 @@ function App() {
           {modal.type === "scan" && <Scan {...props} />}
           {modal.type === "issue" && <Issue {...props} />}
           {modal.type === "repair" && <Repair {...props} iid={modal.item.id} />}
-          {modal.type === "help" && (
+          {modal.type === "help" && !user.admin && (
+            <p>
+              可在监控概览筛选项目和日期，在异常分析查看日志样本、诊断记录，在用户管理修改自己的密码。需要采集日志或发起修复时，请联系管理员。
+            </p>
+          )}
+          {modal.type === "help" && user.admin && (
             <>
               <h3>1　接入项目</h3>
               <p>
@@ -923,4 +976,6 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(document.getElementById("root")).render(
+  <Session>{(props) => <App {...props} />}</Session>,
+);
