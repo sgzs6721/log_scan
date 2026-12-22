@@ -131,3 +131,48 @@ class Accounts(unittest.TestCase):
         with self.store.db() as c:
             c.execute('update sessions set expires=0')
         self.request('state',cookie=admin,expected=401,marker='v2-1')
+
+    def test_theme_migration_preserves_active_sessions(self):
+        admin = self.login('logscan', self.password)
+        with self.store.db() as c:
+            c.execute('alter table users drop column theme')
+        self.auth.init_accounts()
+        def preference(cookie):
+            return self.request('auth/session', cookie=cookie)['user']['theme']
+        self.assertEqual(preference(admin), 'dark')
+        self.request('auth/theme', {'theme':'light'}, admin)
+        self.auth.init_accounts()
+        self.assertEqual(preference(admin), 'light')
+        second = self.login('logscan', self.password)
+        self.assertEqual(preference(second), 'light')
+        self.request('auth/theme', {'theme':'dark'}, second)
+        self.assertEqual(preference(admin), 'dark')
+
+    def test_member_theme_is_private_and_scoped(self):
+        self.request('auth/theme', {'theme':'light'}, expected=401)
+        admin, member = self.create()
+        self.request('auth/password',dict(currentPassword=self.initial,password=self.new),member)
+        member = self.login('alice',self.new)
+        for data in [{}, {'theme':'auto'}, {'theme':True}, {'theme':'light','username':'logscan'}]:
+            self.request('auth/theme', data, member, 400)
+        self.request('auth/theme', {'theme':'light'}, member)
+        self.assertEqual(self.request('auth/session',cookie=admin)['user']['theme'], 'dark')
+        self.assertTrue(all('theme' not in u for u in self.request('users',cookie=admin)))
+        self.request('auth/logout',{},member)
+        self.request('auth/theme', {'theme':'dark'}, member, 401)
+        self.assertEqual(self.request('auth/session',cookie=self.login('alice',self.new))['user']['theme'], 'light')
+
+    def test_eight_character_password_boundary(self):
+        admin = self.login('logscan',self.password)
+        for bad in ['1234567', ' '*8, 'x'*129]:
+            self.request('users',dict(username='test',password=bad),admin,400)
+        self.request('users',dict(username='test',password='eight001'),admin)
+        user = self.login('test','eight001')
+        self.request('auth/password',dict(currentPassword='eight001',password='seven01'),user,400)
+        self.request('auth/password',dict(currentPassword='eight001',password='eight002'),user)
+        self.login('test','eight002')
+        self.request('users/reset',dict(username='test',password='seven01'),admin,400)
+        self.request('users/reset',dict(username='test',password='eight003'),admin)
+        self.login('test','eight003')
+        self.request('auth/password',dict(currentPassword=self.password,password='eight004'),admin)
+        self.login('logscan','eight004')

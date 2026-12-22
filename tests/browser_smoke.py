@@ -52,6 +52,12 @@ def test_browser(p,base,remote,directory):
     p.goto(base)
     def click(label):
         p.get_by_role('button',name=label,exact=True).first.click()
+    def theme(name, change=False):
+        button = p.get_by_role('button', name=name+'模式', exact=True)
+        if change:
+            button.click()
+        p.locator('header .themeSwitch[aria-busy="false"] button[aria-pressed="true"][aria-label="'+name+'模式"]').wait_for()
+        assert p.locator('html').get_attribute('data-theme') == ('light' if name=='浅色' else 'dark')
     def field(label,text):
         p.get_by_label(label,exact=True).first.fill(text)
     def select(label,val):
@@ -63,33 +69,41 @@ def test_browser(p,base,remote,directory):
     field('用户名','logscan')
     field('密码','admin-test-password')
     click('登录')
+    theme('深色')
+    theme('浅色',True)
+    p.reload()
+    theme('浅色')
     click('用户管理')
     click('新增用户')
     field('用户名','observer')
-    field('初始密码','test-password-initial')
+    assert p.get_by_label('初始密码',exact=True).get_attribute('minlength')=='8'
+    field('初始密码','abcde123')
     field('确认初始密码','test-password-other')
     p.get_by_role('dialog').get_by_role('button',name='新增用户').click()
     p.get_by_text('两次输入的密码不一致').wait_for()
-    field('确认初始密码','test-password-initial')
+    field('确认初始密码','abcde123')
     p.get_by_role('dialog').get_by_role('button',name='新增用户').click()
     p.get_by_text('待改密',exact=True).wait_for()
-    for width in [1440,1024,768,375]:
+    for width in [1440,1024,768,375,320]:
         p.set_viewport_size({'width':width,'height':940})
         assert p.evaluate('document.body.scrollWidth')==width
     p.get_by_role('main').get_by_role('button',name='退出登录').click()
     field('用户名','observer')
-    field('密码','test-password-initial')
+    field('密码','abcde123')
     click('登录')
     p.get_by_text('首次登录，请修改密码').wait_for()
-    field('当前密码','test-password-initial')
-    field('新密码','member-test-password')
-    field('确认新密码','member-test-password')
+    field('当前密码','abcde123')
+    field('新密码','abcde234')
+    field('确认新密码','abcde234')
     click('保存新密码')
     p.get_by_text('密码已修改，请用新密码登录').wait_for()
     field('用户名','observer')
-    field('密码','member-test-password')
+    field('密码','abcde234')
     click('登录')
     p.get_by_text('可查看所有项目的监控、异常详情和读取记录').wait_for()
+    theme('深色')
+    theme('浅色', True)
+    theme('深色', True)
     assert not p.get_by_text('新增用户').count()
     click('导航')
     click('监控概览')
@@ -102,8 +116,10 @@ def test_browser(p,base,remote,directory):
     field('用户名','logscan')
     field('密码','admin-test-password')
     click('登录')
+    theme('浅色')
+    print('PASS: cross-account theme isolation, refresh and 8-character passwords')
     print('PASS: account creation, mobile login, password change and read-only account')
-    for width in [1440,1024,768,375]:
+    for width in [1440,1024,768,375,320]:
         p.set_viewport_size({'width':width,'height':940})
         p.wait_for_selector('.ring')
         assert p.evaluate('document.body.scrollWidth')==width

@@ -8,10 +8,10 @@ import {
 } from "lucide-react";
 import { num, time, Empty } from "./shared";
 const palette = [
-  "var(--green)",
+  "var(--chart-green)",
   "var(--blue)",
   "var(--violet)",
-  "var(--gold)",
+  "var(--chart-warn)",
   "var(--cyan)",
   "var(--rose)",
 ];
@@ -111,7 +111,7 @@ export default function Charts({ d, choose, filter }) {
             CircleAlert,
             "错误日志",
             num(sum(series[0])),
-            "var(--red)",
+            "var(--chart-error)",
             series[0],
             "ERROR",
           ],
@@ -166,7 +166,11 @@ export default function Charts({ d, choose, filter }) {
                   onClick={() => hide(hidden === k ? "" : k)}
                   className={"plain " + (hidden === k ? "off" : "")}
                 >
-                  <i style={{ background: i ? palette[3] : "var(--red)" }} />
+                  <i
+                    style={{
+                      background: i ? palette[3] : "var(--chart-error)",
+                    }}
+                  />
                   {i ? "警告" : "错误"}
                 </button>
               ))}
@@ -236,7 +240,7 @@ export default function Charts({ d, choose, filter }) {
                 <Line
                   values={series[0]}
                   max={max}
-                  color="var(--red)"
+                  color="var(--chart-error)"
                   id="error"
                 />
               )}

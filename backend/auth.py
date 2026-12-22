@@ -21,6 +21,8 @@ HTTPS = os.getenv('LOGSCAN_HTTPS') == '1'
 COOKIE = '__Host-logscan' if HTTPS else 'logscan_session'
 LIFETIME = 12 * 3600
 ITERATIONS = 600_000
+MIN_PASSWORD = 8
+MAX_PASSWORD = 128
 router = APIRouter(prefix='/api')
 _hash_slots = threading.BoundedSemaphore(2)
 _lock = threading.Lock()
@@ -38,11 +40,20 @@ def init_accounts():
                 digest text primary key, username text not null, expires integer not null);
             create index if not exists user_sessions on sessions(username);
         """)
+        # Apply the same additive migration to fresh and existing installations.
+        if 'theme' not in {row['name'] for row in c.execute('pragma table_info(users)')}:
+            c.execute("""alter table users add column theme text not null default 'dark'
+                         check(theme in ('dark','light'))""")
+
+
+def valid_password(password):
+    return (isinstance(password, str) and MIN_PASSWORD <= len(password) <= MAX_PASSWORD
+            and bool(password.strip()))
 
 
 def password_hash(password, salt=None, rounds=ITERATIONS):
-    if not isinstance(password, str) or not 12 <= len(password) <= 128 or not password.strip():
-        raise ValueError('密码需为 12 至 128 个字符，不能全为空格')
+    if not valid_password(password):
+        raise ValueError(f'密码需为 {MIN_PASSWORD} 至 {MAX_PASSWORD} 个字符，不能全为空格')
     salt = salt or secrets.token_hex(16)
     with _hash_slots:
         key = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), rounds)
@@ -50,7 +61,7 @@ def password_hash(password, salt=None, rounds=ITERATIONS):
 
 
 def matches(password, encoded):
-    if not isinstance(password, str) or not 12 <= len(password) <= 128 or not password.strip():
+    if not valid_password(password):
         return False
     _, rounds, salt, _ = encoded.split('$')
     return hmac.compare_digest(password_hash(password, salt, int(rounds)), encoded)
@@ -99,7 +110,7 @@ def authorize(request):
     if not user:
         return JSONResponse({'error': '登录已过期，请重新登录'}, 401)
     request.state.user = public(user)
-    if path in ('/api/auth/password', '/api/auth/logout'):
+    if path in ('/api/auth/password', '/api/auth/logout', '/api/auth/theme'):
         return
     if user['must_change']:
         return JSONResponse({'error': '请先修改初始密码'}, 403)
@@ -113,7 +124,21 @@ def current(request: Request):
     with db() as c:
         user = session(c, request)
         ready = bool(c.execute('select 1 from users where username=?', (ADMIN,)).fetchone())
-        return dict(ready=ready, user=public(user) if user else None)
+        return dict(ready=ready, user=dict(public(user), theme=user['theme']) if user else None)
+
+
+@router.post('/auth/theme')
+def set_theme(request: Request, data: dict):
+    theme = data.get('theme')
+    if set(data) != {'theme'} or theme not in ('dark', 'light'):
+        raise ValueError('请选择深色或浅色主题')
+    with db() as c:
+        changed = c.execute("""update users set theme=? where enabled=1 and username=(
+                               select username from sessions where digest=? and expires>?)""",
+                            (theme, digest(request.cookies[COOKIE]), now()))
+        if not changed.rowcount:
+            return JSONResponse({'error': '登录已过期，请重新登录'}, 401)
+    return dict(theme=theme)
 
 
 def check_attempts(request):
@@ -167,7 +192,7 @@ def login(request: Request, response: Response, data: dict):
         if started in _failures.get(key, ()):
             _failures[key].remove(started)
     response.set_cookie(COOKIE, token, max_age=LIFETIME, httponly=True, secure=HTTPS, samesite='lax')
-    return dict(user=dict(public(user), lastLogin=t))
+    return dict(user=dict(public(user), lastLogin=t, theme=user['theme']))
 
 
 def clear(response):
@@ -251,7 +276,7 @@ def manage(action: str, data: dict):
 
 
 if __name__ == '__main__':
-    password = getpass.getpass('设置 logscan 管理员密码（12 至 128 个字符） ') if sys.stdin.isatty() else sys.stdin.readline().rstrip('\n')
+    password = getpass.getpass(f'设置 logscan 管理员密码（{MIN_PASSWORD} 至 {MAX_PASSWORD} 个字符） ') if sys.stdin.isatty() else sys.stdin.readline().rstrip('\n')
     if sys.stdin.isatty() and password != getpass.getpass('再次输入密码 '):
         sys.exit('两次密码输入不一致')
     try:

@@ -567,7 +567,7 @@ function Management({ d, tab, open, go, run, busy }) {
     </section>
   );
 }
-function App({ user, logout, changed, logoutError }) {
+function App({ user, logout, changed, logoutError, themeSwitch }) {
   const menus = user.admin
     ? nav
     : nav.filter(([key]) => ["home", "issues", "scans", "users"].includes(key));
@@ -773,6 +773,7 @@ function App({ user, logout, changed, logoutError }) {
             <i />
             {offline ? "连接中断" : "服务在线"}
           </span>
+          {themeSwitch}
           <Select
             label="工作区"
             options={[

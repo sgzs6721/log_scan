@@ -9,6 +9,7 @@ import {
   UserRound,
   UserPlus,
 } from "lucide-react";
+import { useTheme } from "./Theme";
 import { api, Dialog, Empty, time } from "./shared";
 
 export function Brand() {
@@ -45,7 +46,7 @@ function Password({ name, label, current }) {
           name={name}
           type={visible ? "text" : "password"}
           required
-          minLength={current ? 1 : 12}
+          minLength={current ? 1 : 8}
           maxLength={128}
           autoComplete={current ? "current-password" : "new-password"}
         />
@@ -148,7 +149,7 @@ function AccountForm({ action, user, done, cancel, popup }) {
                   label={change ? "确认新密码" : "确认初始密码"}
                 />
                 <small>
-                  密码需为 12 至 128 个字符。
+                  密码需为 8 至 128 个字符。
                   {change
                     ? "保存后所有设备都需要重新登录。"
                     : create
@@ -227,11 +228,19 @@ export function Session({ children }) {
     }
   }
   const user = session?.user;
+  const themeSwitch = useTheme(user);
   const changed = () => update(null, "密码已修改，请用新密码登录");
   if (user && !user.mustChange)
-    return children({ user, logout, changed, logoutError: message });
+    return children({
+      user,
+      logout,
+      changed,
+      logoutError: message,
+      themeSwitch,
+    });
   return (
     <div className="loginShell">
+      {themeSwitch}
       <section className="panel loginCard">
         <Brand />
         <h1>{user ? "首次登录，请修改密码" : "登录日志分析平台"}</h1>
