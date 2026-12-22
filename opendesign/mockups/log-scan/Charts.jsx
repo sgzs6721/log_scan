@@ -8,12 +8,12 @@ import {
 } from "lucide-react";
 import { num, time, Empty } from "./shared";
 const palette = [
-  "#52dfb2",
-  "#789bff",
-  "#af91fc",
-  "#ffbe69",
-  "#5acde2",
-  "#ff8494",
+  "var(--green)",
+  "var(--blue)",
+  "var(--violet)",
+  "var(--gold)",
+  "var(--cyan)",
+  "var(--rose)",
 ];
 function curve(a, w, h, max) {
   const dx = w / (a.length - 1);
@@ -43,7 +43,7 @@ function Line({ values, id, color, w = 640, h = 180, max }) {
     <g>
       <defs>
         <linearGradient id={id} x2="0" y2="1">
-          <stop stopColor={color} stopOpacity=".26" />
+          <stop stopColor={color} stopOpacity=".21" />
           <stop offset="1" stopColor={color} stopOpacity="0" />
         </linearGradient>
       </defs>
@@ -111,7 +111,7 @@ export default function Charts({ d, choose, filter }) {
             CircleAlert,
             "错误日志",
             num(sum(series[0])),
-            "#ff737a",
+            "var(--red)",
             series[0],
             "ERROR",
           ],
@@ -166,7 +166,7 @@ export default function Charts({ d, choose, filter }) {
                   onClick={() => hide(hidden === k ? "" : k)}
                   className={"plain " + (hidden === k ? "off" : "")}
                 >
-                  <i style={{ background: i ? palette[3] : "#ff737a" }} />
+                  <i style={{ background: i ? palette[3] : "var(--red)" }} />
                   {i ? "警告" : "错误"}
                 </button>
               ))}
@@ -233,7 +233,12 @@ export default function Charts({ d, choose, filter }) {
                 />
               )}
               {hidden !== "ERROR" && (
-                <Line values={series[0]} max={max} color="#ff6876" id="error" />
+                <Line
+                  values={series[0]}
+                  max={max}
+                  color="var(--red)"
+                  id="error"
+                />
               )}
             </svg>
             {hover !== null && (
