@@ -127,6 +127,63 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(first['lines'],1)
         self.assertEqual(scan(self.sid,limit=1)['lines'],1)
 
+    def test_multiple_rules_overlap_and_retain_progress(self):
+        scan(self.sid)
+        extra = self.folder/'error.log'
+        extra.write_text('ERROR extra failure\n')
+        with db() as c:
+            src = config(c, self.sid)
+        rules = [dict(mode='exact', pattern='backend.log'), dict(mode='glob', pattern='*.log'),
+                 dict(mode='regex', pattern='error[.]log'), dict(mode='exact', pattern='later.log')]
+        src['rules'] = rules
+        probe = api.configure('probe', src)
+        self.assertCountEqual([f['name'] for f in probe['files']], ['backend.log', 'error.log'])
+        self.assertEqual(probe['unmatched'], ['later.log'])
+        api.configure('save', src)
+        with db() as c:
+            self.assertEqual(config(c, self.sid)['rules'], rules)
+        self.assertEqual(scan(self.sid)['lines'], 1)
+        self.assertEqual(scan(self.sid)['lines'], 0)
+        self.assertEqual(scan(self.sid, '2026-01-02')['hits'], 1)
+        api.configure('save', dict(src, rules=rules[:1]))
+        extra.write_text('ERROR extra failure\nWARN new line\n')
+        self.assertEqual(scan(self.sid)['lines'], 0)
+        api.configure('save', src)
+        self.assertEqual(scan(self.sid)['lines'], 1)
+
+    def test_rule_validation(self):
+        with db() as c:
+            src = config(c, self.sid)
+        first = dict(mode='exact', pattern='one.log')
+        for rule in [None, {}, first, dict(mode='regex', pattern='['), dict(pattern='../log'),
+                     dict(pattern=' '), dict(pattern='x'*181), dict(mode='bad', pattern='x')]:
+            with self.subTest(rule=rule), self.assertRaisesRegex(ValueError, '第 2 条'):
+                api.configure('save', dict(src, rules=[first,rule]))
+        for rules in [[], None, 'bad', [first]*201]:
+            with self.assertRaises(ValueError):
+                api.configure('probe', dict(src, rules=rules))
+
+    def test_remote_rules_with_single_pattern_forced_command(self):
+        import json, subprocess, sys
+        from backend.scan import fetch, reader
+        from backend.reader import read
+        (self.folder/'test+.log').write_text('WARN other\n')
+        (self.folder/'testt.log').write_text('WARN excluded\n')
+        source = dict(path=str(self.folder), rules=[dict(mode='glob',pattern='backend.*'),
+            dict(mode='exact',pattern='test+.log'), dict(mode='exact',pattern='missing.log')])
+        server = dict(id='s',host='test',port=22,user='reader')
+        expected = read(dict(source, positions={}, limit=85))
+        run = subprocess.run
+        def transport(cmd, **kwargs):
+            params = json.loads(kwargs['input'])
+            if params['mode']=='rules':
+                return subprocess.CompletedProcess(cmd, 0, pack({'error':'无效文件规则'}).encode())
+            return run([sys.executable,'-I',str(reader)], **kwargs)
+        with patch('backend.scan.subprocess.run', side_effect=transport):
+            self.assertEqual(fetch(source, server, {}, 85), expected)
+        self.assertEqual(len(expected), 2)
+        self.assertLessEqual(sum(f['end'] for f in expected), 85)
+
     def test_symlink_and_root(self):
         self.file.unlink()
         self.file.symlink_to('/etc/hosts')

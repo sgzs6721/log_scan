@@ -15,20 +15,27 @@ def marker(stream, end):
     return hashlib.sha256(stream.read(end - start)).hexdigest()
 
 
+def matcher(rule):
+    pattern = rule['pattern']
+    if rule['mode'] == 'regex':
+        return re.compile(pattern).fullmatch
+    if rule['mode'] == 'glob':
+        return lambda name: fnmatch.fnmatchcase(name, pattern)
+    return lambda name: name == pattern
+
+
 def read(request):
     root = request['path']
-    pattern = request['pattern']
-    mode = request['mode']
-    match = (re.compile(pattern).fullmatch if mode == 'regex' else
-             (lambda n: fnmatch.fnmatchcase(n, pattern)) if mode == 'glob' else
-             (lambda n: n == pattern))
+    matches = [matcher(rule) for rule in request.get('rules', [request])]
     positions = request['positions']
     remaining = request['limit']
     files = []
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         for name in os.listdir(directory):
-            if not match(name) or name.startswith('.') or name.endswith(('.gz','.zip','.xz','.bz2')):
+            if name.startswith('.') or name.endswith(('.gz','.zip','.xz','.bz2')):
+                continue
+            if not any(match(name) for match in matches):
                 continue
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if stat.S_ISREG(info.st_mode):

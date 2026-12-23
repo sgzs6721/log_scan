@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   Check,
+  Plus,
   Trash2,
   TestTubeDiagonal,
   ArrowRight,
@@ -14,6 +15,70 @@ export const names = {
   auto: "AutoDev 连接",
   server: "服务器",
 };
+const matchModes = [
+  ["exact", "文件名"],
+  ["glob", "通配符"],
+  ["regex", "正则表达式"],
+];
+const examples = { exact: "app.log", glob: "*.log", regex: "app-.*[.]log" };
+
+function FileRules({ rules, onChange }) {
+  const update = (index, patch) =>
+    onChange(
+      rules.map((rule, i) => (i === index ? { ...rule, ...patch } : rule)),
+    );
+  return (
+    <div className="fileRules">
+      {rules.map(({ mode, pattern }, index) => (
+        <div className="fileRule" key={index}>
+          <label>
+            {!index && "匹配方式"}
+            <Select
+              label={index ? `匹配方式 ${index + 1}` : "匹配方式"}
+              options={matchModes}
+              value={mode}
+              onChange={(mode) => update(index, { mode })}
+            />
+          </label>
+          <label>
+            {!index && "文件名规则"}
+            <input
+              aria-label={index ? `文件名规则 ${index + 1}` : "文件名规则"}
+              autoComplete="off"
+              placeholder={examples[mode]}
+              maxLength={180}
+              value={pattern}
+              onChange={(e) => update(index, { pattern: e.target.value })}
+            />
+          </label>
+          {rules.length > 1 && (
+            <button
+              className="plain"
+              aria-label={`删除第 ${index + 1} 条规则`}
+              title="删除这条规则"
+              onClick={() => onChange(rules.filter((_, i) => i !== index))}
+            >
+              <Trash2 />
+            </button>
+          )}
+        </div>
+      ))}
+      <div className="row">
+        {rules.length < 200 && (
+          <button
+            className="plain green"
+            onClick={() => onChange([...rules, { mode: "exact", pattern: "" }])}
+          >
+            <Plus />
+            添加日志
+          </button>
+        )}
+        <small>匹配任一规则即可，同一文件只读取一次</small>
+      </div>
+    </div>
+  );
+}
+
 export function Config({ d, item, run, finish, busy }) {
   const [v, set] = useState({
     user: "",
@@ -21,7 +86,6 @@ export function Config({ d, item, run, finish, busy }) {
     side: "后端",
     project: d.projects[0]?.id || "",
     server: "local",
-    mode: "exact",
     zone: "Asia/Shanghai",
     limit: 1024,
     interval: 0,
@@ -31,6 +95,11 @@ export function Config({ d, item, run, finish, busy }) {
     repos: [],
     provider: d.providers[0]?.id || "",
     ...item,
+    ...(item.kind === "source" && {
+      rules: item.rules ?? [
+        { mode: item.mode ?? "exact", pattern: item.pattern ?? "" },
+      ],
+    }),
   });
   const [result, show] = useState(null),
     [remote, load] = useState(null),
@@ -98,7 +167,13 @@ export function Config({ d, item, run, finish, busy }) {
       const r = await api("config/probe", v);
       show(
         r.files
-          ? r.files.map((f) => f.name + " · " + f.size + " B").join("\n")
+          ? [
+              `匹配到 ${r.files.length} 个文件`,
+              ...r.files.map((f) => f.name + " · " + f.size + " B"),
+              ...(r.unmatched ?? []).map(
+                (pattern) => "未匹配到文件 · " + pattern,
+              ),
+            ].join("\n")
           : k === "auto"
             ? "已连接，可访问 " + r.projects.length + " 个项目"
             : "模型调用成功",
@@ -150,22 +225,10 @@ export function Config({ d, item, run, finish, busy }) {
             v.server === "local" ? d.local : "/var/log/app",
           )}
           {v.server === "local" && <small>允许的本机根目录为 {d.local}</small>}
-          <div className="cols">
-            {select("mode", "匹配方式", [
-              ["exact", "文件名"],
-              ["glob", "通配符"],
-              ["regex", "正则表达式"],
-            ])}
-            {input(
-              "pattern",
-              "文件名规则",
-              v.mode === "glob"
-                ? "*.log"
-                : v.mode === "regex"
-                  ? "app-.*[.]log"
-                  : "app.log",
-            )}
-          </div>
+          <FileRules
+            rules={v.rules}
+            onChange={(rules) => change("rules", rules)}
+          />
           {input("zone", "无时区时间戳的时区")}
           <div className="cols">
             {input("limit", "每次上限（KiB）", "", "number")}

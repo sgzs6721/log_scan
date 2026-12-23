@@ -870,6 +870,31 @@ input[type="checkbox"] {
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
+.fileRules {
+  display: grid;
+  gap: 10px;
+}
+.fileRule {
+  display: grid;
+  grid-template-columns: minmax(0, 32%) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.fileRule > label:last-child {
+  grid-column: 2 / -1;
+}
+.fileRule .plain {
+  width: 36px;
+  min-height: 41px;
+}
+.fileRule .plain:hover {
+  color: var(--red);
+}
+.fileRules small {
+  font-weight: normal;
+}
+.fileRule > label,
+.fileRule input,
 .cols > * {
   min-width: 0;
 }
@@ -1185,6 +1210,14 @@ p {
   }
   .row input.grow {
     min-width: 108px;
+  }
+  .fileRule {
+    grid-template-columns: 104px minmax(0, 1fr) auto;
+    gap: 5px;
+  }
+  .fileRule input,
+  .fileRule select {
+    padding-left: 8px;
   }
   .cols {
     gap: 8px;

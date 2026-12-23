@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import auth, demo
 from .integrations import AI_LIMITS, AutoDev, dsh_binary, ask, diagnose, endpoint, models, payload, submit, sync_task
+from .reader import matcher
 from .scan import fetch, scan
 from .store import LOCAL, audit, config, db, expand, init, now, one, pack, rows, save
 
@@ -113,6 +114,30 @@ async def invalid(req,exc):
     return JSONResponse({'error':str(exc) if isinstance(exc,ValueError) else '请检查必填字段或上游数据格式'},400)
 
 
+def file_rules(data):
+    rules = data.get('rules', [data])
+    if not isinstance(rules, list) or not 1 <= len(rules) <= 200:
+        raise ValueError('请填写 1 至 200 条文件名规则')
+    result = []
+    for i, rule in enumerate(rules, 1):
+        prefix = f'第 {i} 条文件名规则'
+        if not isinstance(rule, dict) or rule.get('mode', 'exact') not in ('exact', 'glob', 'regex'):
+            raise ValueError(prefix + '的匹配方式无效')
+        pattern = rule.get('pattern')
+        if not isinstance(pattern, str) or not 1 <= len(pattern.strip()) <= 180 or '/' in pattern or '\0' in pattern:
+            raise ValueError(prefix + '需填写 1 至 180 个字符，不能包含目录分隔符')
+        item = dict(mode=rule.get('mode', 'exact'), pattern=pattern.strip())
+        if item in result:
+            raise ValueError(prefix + f'与第 {result.index(item)+1} 条重复')
+        try:
+            matcher(item)
+        except (re.error, OverflowError, RecursionError) as exc:
+            raise ValueError(prefix + '的正则无效：' + str(exc)) from exc
+        result.append(item)
+    # Keep the original wire format for single-file sources.
+    return result[0] if len(result) == 1 else dict(rules=result)
+
+
 def validate(c, data):
     kind = data['kind']
     key = 'auto' if kind=='auto' else data.get('id') or uuid.uuid4().hex
@@ -149,18 +174,13 @@ def validate(c, data):
         if project.get('demo'):
             raise ValueError('请先添加正式项目')
         body.update(project=data['project'],server=data['server'],side=field('side','后端'),
-             path=field('path'),mode=field('mode','exact'),pattern=field('pattern'),zone=field('zone','Asia/Shanghai'),
+             path=field('path'),zone=field('zone','Asia/Shanghai'),**file_rules(data),
              limit=number('limit',1,8192,1024),interval=number('interval',0,1440,0),provider=field('provider'),
              repos=data.get('repos',[]),warn=bool(data.get('warn',True)),enabled=bool(data.get('enabled',True)),auto=bool(data.get('auto')))
         if old and any(body[k]!=old[k] for k in ['project','server','path']):
             raise ValueError('更换项目、服务器或目录请新建日志源，原进度会保留')
-        if not Path(body['path']).is_absolute() or not 0<len(body['pattern'])<=180 or '/' in body['pattern'] or body['mode'] not in ['regex','glob','exact']:
-            raise ValueError('请填写绝对目录和不含斜杠的文件名规则')
-        if body['mode']=='regex':
-            try:
-                re.compile(body['pattern'])
-            except re.error as exc:
-                raise ValueError('正则无效：'+str(exc))
+        if not Path(body['path']).is_absolute():
+            raise ValueError('请填写绝对日志目录')
         try:
             ZoneInfo(body['zone'])
         except ZoneInfoNotFoundError:
@@ -201,7 +221,13 @@ def configure(action:str,data:dict):
             return {'id':key}
         if action=='probe' and kind=='source':
             server = config(c,body['server'])
-            return {'files':fetch(body,server,{},0)}
+            files = fetch(body,server,{},0)
+            unmatched = []
+            for rule in body.get('rules', []):
+                match = matcher(rule)
+                if not any(match(f['name']) for f in files):
+                    unmatched.append(rule['pattern'])
+            return dict(files=files, unmatched=unmatched)
     private = dict(body,secret=secret)
     if kind=='provider' and action=='models':
         return {'models':models(private)}

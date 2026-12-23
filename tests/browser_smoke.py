@@ -157,11 +157,30 @@ def test_browser(p,base,remote,directory):
     field('日志源名称','后端')
     field('日志目录',directory)
     field('文件名规则','app.log')
+    click('添加日志')
+    select('匹配方式 2','glob')
+    field('文件名规则 2','*.log')
+    click('添加日志')
+    field('文件名规则 3','unused.log')
+    click('测试匹配')
+    p.get_by_text('未匹配到文件 · unused.log',exact=False).wait_for()
+    p.get_by_text('匹配到 2 个文件',exact=False).wait_for()
+    click('删除第 3 条规则')
+    for width in (320,375,1360):
+        p.set_viewport_size({'width':width,'height':900})
+        assert p.locator('dialog .body').evaluate('el=>el.scrollWidth<=el.clientWidth')
+
     click('加载 AutoDev 项目与组件')
     p.get_by_text('Java 后端',exact=True).click()
     click('测试匹配')
     p.get_by_text('app.log ·',exact=False).wait_for()
     save()
+    p.get_by_text('app.log、*.log',exact=False).wait_for()
+    click('编辑')
+    assert p.get_by_label('文件名规则 2').input_value()=='*.log'
+    assert p.get_by_label('匹配方式 2').input_value()=='glob'
+    click('关闭')
+    print('PASS: add, remove, preview and reopen multiple rules')
     click('读取')
     click('开始读取')
     p.get_by_text('新增 1',exact=False).wait_for()
@@ -192,6 +211,7 @@ if __name__=='__main__':
             port=sock.getsockname()[1]
         folder=Path(tmp)/'logs'
         folder.mkdir()
+        (folder/'extra.log').write_text('INFO Additional file\n')
         (folder/'app.log').write_text('INFO Started\nERROR Missing data password=supersecret\n')
         subprocess.run(['.venv/bin/python','-m','backend.auth'],env={**os.environ,'LOGSCAN_DATA':tmp},
                        input=b'admin-test-password\n',check=True)

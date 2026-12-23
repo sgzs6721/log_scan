@@ -393,7 +393,9 @@ function Management({ d, tab, open, go, run, busy }) {
                         : "手动采集"}
                     　{d.map[s.server].name}
                     <small>
-                      {s.path}/{s.pattern} · {s.limit} KiB · {s.zone}
+                      {s.path.replace(/\/+$/, "")}/
+                      {(s.rules ?? [s]).map((rule) => rule.pattern).join("、")}{" "}
+                      · {s.limit} KiB · {s.zone}
                     </small>
                     <Health d={d} id={s.id} />
                   </div>

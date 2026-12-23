@@ -43,9 +43,34 @@ def fetch(source, server, positions, limit):
         cmd = ['ssh','-T','-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oConnectTimeout=8',
                '-oClearAllForwardings=yes','-oForwardAgent=no','-p',str(server['port']),
                server['user']+'@'+server['host'], 'python3 -I -c '+shlex.quote(reader.read_text())]
+    if 'rules' not in source:
+        return run_reader(cmd, path, positions, limit, dict(mode=source['mode'], pattern=source['pattern']))
     try:
-        data = subprocess.run(cmd, input=pack(dict(path=path, pattern=source['pattern'], mode=source['mode'],
-                              positions=positions, limit=limit)).encode(), capture_output=True,timeout=25)
+        return run_reader(cmd, path, positions, limit, dict(mode='rules', pattern='', rules=source['rules']))
+    except ValueError as exc:
+        if server['id'] == 'local' or str(exc) != '无效文件规则':
+            raise
+    # Old SSH forced commands support one pattern. Probe authorized names,
+    # then read the union once to preserve file order and the shared byte limit.
+    names = set()
+    for rule in source['rules']:
+        try:
+            names.update(f['name'] for f in run_reader(cmd, path, {}, 0, rule))
+        except ValueError as exc:
+            if not str(exc).startswith('没有匹配的普通日志文件'):
+                raise
+    if not names:
+        raise ValueError('没有匹配的普通日志文件，请核对目录和匹配规则')
+    pattern = '|'.join(map(re.escape, sorted(names)))
+    if len(pattern) > 180 or len(names) > 200:
+        raise ValueError('旧版 SSH 读取程序无法合并这些文件，请升级读取程序或缩小匹配范围')
+    return run_reader(cmd, path, positions, limit, dict(mode='regex', pattern=pattern))
+
+
+def run_reader(cmd, path, positions, limit, selection):
+    request = dict(path=path, positions=positions, limit=limit, **selection)
+    try:
+        data = subprocess.run(cmd, input=pack(request).encode(), capture_output=True,timeout=25)
     except subprocess.TimeoutExpired:
         raise ValueError('读取超时，请检查网络、匹配规则或目录大小')
     if data.returncode:
@@ -127,8 +152,9 @@ def scan(sid, scope='', limit=None):
                 raise ValueError('请先启用日志源')
             server = config(c,s['server'],'server')
             positions = {r['filekey']:json.loads(r['body']) for r in rows(c,'select * from positions where source=? and scope=?',sid,scope)}
+            patterns = '、'.join(rule['pattern'] for rule in s.get('rules', [s]))
             rid = c.execute('insert into scans(source,ts,scope,path) values(?,?,?,?)',
-                            (sid,now(),scope,server['name']+' · '+s['path']+'/'+s['pattern'])).lastrowid
+                            (sid,now(),scope,server['name']+' · '+s['path'].rstrip('/')+'/'+patterns)).lastrowid
         try:
             files = fetch(s,server,positions,(limit or s['limit'])*1024)
             zone = ZoneInfo(s['zone'])
