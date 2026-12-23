@@ -69,7 +69,10 @@ def reserve(c, source, iid, evidence, route):
         return False
     body = integrations.payload(c, iid, dict(agent=source.get('fixAgent', True),
                                             deploy=source.get('deployVersion')), evidence)
-    body['title'] = '[LogScan '+uuid.uuid4().hex+'] '+body['title'].split('] ', 1)[1].strip()
+    request_id = uuid.uuid4().hex
+    if config(c,'auto').get('authMode')=='key':
+        body['requestId'] = request_id
+    body['title'] = '[LogScan '+request_id+'] '+body['title'].split('] ', 1)[1].strip()
     url = config(c, 'auto')['url']
     tid = c.execute("""insert into tasks(issue,ts,url,state,detail,payload)
                        values(?,?,?,'待提交','',?)""",(iid,now(),url,pack(body))).lastrowid

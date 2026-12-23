@@ -97,6 +97,9 @@ export function Config({ d, item, run, finish, busy }) {
     repos: [],
     provider: d.providers[0]?.id || "",
     ...item,
+    ...(item.kind === "auto" && {
+      authMode: item.authMode || (item.username ? "account" : "key"),
+    }),
     ...(item.kind === "source" && {
       rules: item.rules ?? [
         { mode: item.mode ?? "exact", pattern: item.pattern ?? "" },
@@ -108,9 +111,11 @@ export function Config({ d, item, run, finish, busy }) {
     [list, models] = useState([]),
     [del, confirm] = useState(false);
   const k = v.kind;
+  const keyMode = d.map.auto?.authMode === "key";
   function change(key, value) {
     show(null);
     const next = { ...v, [key]: value };
+    if (key === "authMode") next.secret = "";
     if (key === "project") {
       next.repos = [];
       next.fix = false;
@@ -179,6 +184,8 @@ export function Config({ d, item, run, finish, busy }) {
   const target = remote?.projects.find(
     (p) => p.id === d.map[v.project]?.remote,
   );
+  const unavailable =
+    remote && v.remote && !remote.projects.some((p) => p.id === v.remote);
   const loadRemote = (
     <button
       onClick={() =>
@@ -201,11 +208,23 @@ export function Config({ d, item, run, finish, busy }) {
               ),
             ].join("\n")
           : k === "auto"
-            ? "已连接，可访问 " + r.projects.length + " 个项目"
+            ? "已连接，可访问 " +
+              r.projects.length +
+              " 个项目" +
+              (v.authMode === "key" && !r.dsh
+                ? "。此站点未配置 DSH，请在日志源关闭修复使用 DSH，改用模型直连。"
+                : "")
             : "模型调用成功",
       );
     });
-  const saved = v.hasKey ? "留空保留现有凭据" : "";
+  const saved =
+    v.hasKey &&
+    v.url === item.url &&
+    (k !== "auto" ||
+      (v.authMode === (item.authMode || "account") &&
+        (v.authMode === "key" || v.username === item.username)))
+      ? "留空保留现有凭据"
+      : "";
   return (
     <fieldset disabled={busy}>
       {k !== "auto" && input("name", names[k] + "名称")}
@@ -222,14 +241,24 @@ export function Config({ d, item, run, finish, busy }) {
           {d.map.auto ? (
             loadRemote
           ) : (
-            <p>可先创建项目，稍后在「自动化集成」连接 AutoDev 并绑定项目。</p>
+            <p>
+              可先填写项目 ID，稍后在「自动化集成」配置 AutoDev 的任务 API Key。
+            </p>
           )}
           {remote
             ? select("remote", "AutoDev 项目", [
                 ["", "暂不关联"],
+                ...(unavailable ? [[v.remote, "未授权 · " + v.remote]] : []),
                 ...options(remote.projects),
               ])
             : input("remote", "AutoDev 项目 ID（可选）")}
+          {v.remote && (
+            <small className={unavailable ? "gold" : ""}>
+              {unavailable
+                ? "当前凭据无权访问已绑定的项目，请核对项目 ID 和授权范围。"
+                : "绑定后，在日志源开启「AI 筛选全部新增日志」和「自动提交可修复问题到 AutoDev」。"}
+            </small>
+          )}
         </>
       )}
       {k === "server" && (
@@ -320,12 +349,25 @@ export function Config({ d, item, run, finish, busy }) {
                       <small className="gold">
                         请先编辑所属项目，绑定 AutoDev 项目。
                       </small>
+                    ) : remote && !target ? (
+                      <small className="gold">
+                        当前凭据无权访问已绑定的项目。
+                      </small>
                     ) : (
                       !v.repos.length && (
-                        <small className="gold">请在下方选择重点组件。</small>
+                        <small className={keyMode ? "" : "gold"}>
+                          {keyMode
+                            ? "未指定重点组件，将按整个项目提交。"
+                            : "请在下方选择重点组件。"}
+                        </small>
                       )
                     )}
                     {check("fixAgent", "修复使用 AutoDev DSH（关闭后直连）")}
+                    {keyMode && remote && !remote.dsh && v.fixAgent && (
+                      <small className="gold">
+                        此站点未配置 DSH，请关闭上方选项改用模型直连。
+                      </small>
+                    )}
                     {(target?.deployment || v.deployVersion) && (
                       <label className="check">
                         <input
@@ -379,7 +421,7 @@ export function Config({ d, item, run, finish, busy }) {
               {d.map.auto && loadRemote}
               {target ? (
                 <div>
-                  重点组件
+                  重点组件{keyMode && "（可选）"}
                   {target.repositories.map((r) => (
                     <label className="check" key={r.id}>
                       <input
@@ -400,7 +442,7 @@ export function Config({ d, item, run, finish, busy }) {
                 </div>
               ) : (
                 <label>
-                  AutoDev 组件 ID（逗号分隔）
+                  AutoDev 组件 ID（{keyMode && "可选，"}逗号分隔）
                   <input
                     value={v.repos.join(",")}
                     onChange={(e) =>
@@ -421,12 +463,28 @@ export function Config({ d, item, run, finish, busy }) {
       {k === "auto" && (
         <>
           {input("url", "AutoDev 站点地址", "https://autodev.example.com")}
-          {input("username", "账号")}
-          {input("secret", "密码", saved, "password")}
-          <p>
-            使用专用账号登录，凭据在服务端加密。修改代码时使用 AutoDev
-            的模型与执行环境。推送和部署受该账号权限限制。
-          </p>
+          {select("authMode", "认证方式", [
+            ["key", "任务 API Key"],
+            ["account", "账号密码"],
+          ])}
+          {v.authMode === "key" ? (
+            <>
+              {input("secret", "AutoDev API Key", saved || "adv_…", "password")}
+              <p>
+                在 AutoDev「系统设置 → 任务 API
+                Key」生成密钥，勾选要接收任务的项目。密钥在服务端加密保存。提交后请在
+                AutoDev 审核、推送和部署。
+              </p>
+            </>
+          ) : (
+            <>
+              {input("username", "账号")}
+              {input("secret", "密码", saved, "password")}
+              <p>
+                使用专用账号登录，凭据在服务端加密。推送和部署受该账号权限限制。
+              </p>
+            </>
+          )}
         </>
       )}
       {k === "provider" && (
@@ -611,11 +669,15 @@ export function Repair({ d, iid, run, busy, finish }) {
     set({ ...v, ...data });
     show(null);
   };
-  if (!d.map.auto || !proj?.remote || !source?.repos.length)
+  if (
+    !d.map.auto ||
+    !proj?.remote ||
+    (d.map.auto.authMode !== "key" && !source?.repos.length)
+  )
     return (
       <p>
-        请先在「自动化集成」连接
-        AutoDev，在项目中绑定远端项目，并在日志源中选择重点组件。
+        请先在「自动化集成」连接 AutoDev
+        并绑定远端项目。账号模式还需在日志源中选择重点组件。
       </p>
     );
   return (
@@ -635,10 +697,12 @@ export function Repair({ d, iid, run, busy, finish }) {
         <>
           <pre>
             {target.name} /{" "}
-            {target.repositories
-              .filter((r) => source.repos.includes(r.id))
-              .map((r) => r.name)
-              .join("、")}
+            {!source.repos.length
+              ? "全部组件"
+              : target.repositories
+                  .filter((r) => source.repos.includes(r.id))
+                  .map((r) => r.name)
+                  .join("、")}
           </pre>
           <label>
             修复供应商

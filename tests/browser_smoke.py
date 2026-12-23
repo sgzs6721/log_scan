@@ -149,6 +149,7 @@ def test_browser(p,base,remote,directory):
     click('自动化集成')
     click('添加AutoDev 连接')
     field('AutoDev 站点地址',remote)
+    select('认证方式','account')
     field('账号','demo')
     field('密码','pwd')
     click('测试连接')

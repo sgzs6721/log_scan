@@ -64,6 +64,61 @@ class Workflow(unittest.TestCase):
             self.assertTrue(automation.work('track'))
             return req.call_args.args[1]
 
+    def test_api_key_only_project_queues_and_tracks_without_login(self):
+        key='adv_'+'x'*43
+        url='https://auto.invalid'
+        self.create('auto',url=url,secret=key,authMode='key')
+        self.edit(repos=[])
+        self.assertNotIn(key,pack(self.state()))
+        self.assertNotIn(key,integrations.mask('plain '+key))
+        with db() as c:
+            saved=config(c,'auto')
+            self.assertNotIn(key.encode(),c.execute("select secret from config where id='auto'").fetchone()[0])
+        with patch('backend.integrations.request',side_effect=[
+                [dict(id='target',name='demo',repositories=[])],
+                dict(activeAiSupplierId='a',suppliers=[],dshConfigured=True)]) as req:
+            self.assertEqual(api.configure('probe',saved)['projects'][0]['id'],'target')
+            self.assertEqual([call.args[0] for call in req.call_args_list],
+                [url+'/api/external/projects?view=list',url+'/api/external/task-options'])
+        api.collect(self.src)
+        api.configure('save',saved)
+        self.screen()
+        body=json.loads(self.task()['payload'])
+        self.assertEqual(body['projectId'],'target')
+        self.assertNotIn('repositoryIds',body)
+        self.assertIn(body['requestId'],body['title'])
+        self.assertNotIn(key,pack(body))
+        with patch('backend.integrations.request',return_value=dict(id='t123',status='queued')) as req:
+            self.assertTrue(automation.work('track'))
+            req.assert_called_once_with(url+'/api/external/tasks',body,{'Authorization':'Bearer '+key})
+        with patch('backend.integrations.request',return_value=dict(body,status='testing')) as req:
+            integrations.sync_task(self.task()['id'])
+            req.assert_called_once_with(url+'/api/external/tasks/t123?view=page',None,{'Authorization':'Bearer '+key})
+        self.assertEqual(self.task()['state'],'testing')
+
+    def test_key_rotation_blocks_old_dispatch_and_does_not_reuse_password(self):
+        url='https://auto.invalid'
+        with self.assertRaises(ValueError):
+            self.create('auto',url=url,authMode='key')
+        self.create('auto',url=url,authMode='key',secret='adv_'+'a'*43)
+        self.edit(repos=[])
+        with self.assertRaises(ValueError):
+            self.edit(deployVersion='v1')
+        with self.assertRaises(ValueError):
+            self.create('auto',url='https://elsewhere.invalid',authMode='key')
+        with db() as c:
+            project=config(c,self.project)
+        with self.assertRaises(ValueError):
+            api.configure('save',dict(project,remote='other'))
+        api.collect(self.src)
+        self.screen()
+        self.create('auto',url=url,authMode='key',secret='adv_'+'b'*43)
+        with patch('backend.integrations.request') as req:
+            self.assertTrue(automation.work('track'))
+            req.assert_not_called()
+        self.assertEqual(self.task()['state'],'待提交')
+        self.assertIn('目标已更改',self.task()['error'])
+
     def test_interval_uses_last_incremental_scan_and_can_change(self):
         api.tick()
         self.assertEqual(len(self.state()['scans']),1)

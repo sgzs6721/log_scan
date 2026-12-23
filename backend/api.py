@@ -187,8 +187,8 @@ def validate(c, data):
         if old and body['remote']!=old['remote']:
             for r in c.execute("select body from config where kind='source'"):
                 source = json.loads(r[0])
-                if source['project']==key and source['repos']:
-                    raise ValueError('更换项目前请先解绑各日志源的重点组件')
+                if source['project']==key and (source['repos'] or source.get('fix')):
+                    raise ValueError('更换项目前请先关闭各日志源的自动提交并解绑重点组件')
     elif kind=='server':
         body.update(host=field('host'),user=field('user'),port=number('port',1,65535,22))
         if not all(re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,252}',body[k]) for k in ('host','user')):
@@ -225,10 +225,15 @@ def validate(c, data):
         if body['deployVersion'] and not body['fix']:
             raise ValueError('请先开启自动提交修复')
         if body['fix']:
-            if not body['triage'] or not body['repos'] or not project.get('remote'):
-                raise ValueError('自动提交需要开启 AI 筛选并绑定 AutoDev 项目和重点组件')
+            if not body['triage'] or not project.get('remote'):
+                raise ValueError('自动提交需要开启 AI 筛选并绑定 AutoDev 项目')
             if not c.execute("select 1 from config where kind='auto'").fetchone():
                 raise ValueError('请先配置 AutoDev 连接')
+            if config(c,'auto').get('authMode')=='key':
+                if body['deployVersion']:
+                    raise ValueError('API Key 仅用于发布任务，请在 AutoDev 审核后部署')
+            elif not body['repos']:
+                raise ValueError('账号模式请先选择重点组件')
         if body['provider'] or body['auto']:
             config(c,body['provider'],'provider')
         if (not isinstance(body['repos'],list) or (body['repos'] and not project['remote'])
@@ -238,8 +243,11 @@ def validate(c, data):
     elif kind in ('auto','provider'):
         body['url'] = endpoint(field('url'))
         if kind=='auto':
-            body.update(username=field('username'))
-            if not body['username']:
+            mode = field('authMode', 'account' if field('username') else 'key')
+            if mode not in ('key','account'):
+                raise ValueError('无效的 AutoDev 认证方式')
+            body.update(authMode=mode,username=field('username') if mode=='account' else '')
+            if mode=='account' and not body['username']:
                 raise ValueError('请填写 AutoDev 账号')
         else:
             body.update(model=field('model'),engine=field('engine','direct'))
@@ -248,8 +256,13 @@ def validate(c, data):
         if body['url']==old.get('url') and body.get('username')==old.get('username'):
             secret = old['secret']
         secret = data.get('secret') or secret
-        if not secret:
-            raise ValueError('首次配置或更换地址、账号时请重新填写凭据')
+        if not isinstance(secret,str) or not secret.strip():
+            raise ValueError('首次配置或更换地址、认证方式、账号时请重新填写凭据')
+        if body.get('authMode')=='key':
+            secret = secret.strip()
+            if not re.fullmatch(r'adv_[A-Za-z0-9_-]{43}',secret):
+                raise ValueError('请填写 AutoDev 生成的完整任务 API Key')
+            body['keyId'] = old.get('keyId') if old.get('secret')==secret else uuid.uuid4().hex
     else:
         raise ValueError('未知配置')
     return key,kind,body,secret
@@ -262,6 +275,15 @@ def configure(action:str,data:dict):
         if action=='save':
             if kind=='provider' and not body['model']:
                 raise ValueError('请选择或输入模型 ID')
+            if kind=='auto':
+                for row in c.execute("select body from config where kind='source'"):
+                    source = json.loads(row[0])
+                    if not source.get('fix'):
+                        continue
+                    if body['authMode']=='key' and source.get('deployVersion'):
+                        raise ValueError('切换到 API Key 前请关闭日志源的自动部署')
+                    if body['authMode']=='account' and not source['repos']:
+                        raise ValueError('切换到账号模式前请为自动提交的日志源选择重点组件')
             save(c,key,kind,body,secret)
             audit(c,'保存配置',body['name'])
             return {'id':key}

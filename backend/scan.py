@@ -25,7 +25,7 @@ sensitive = re.compile(r'''(?ix)(["']?\b(?:password|passwd|pwd|secret|access[_-]
 
 def mask(s):
     s = sensitive.sub(r'\1***',s)
-    s = re.sub(r'(?i)bearer\s+\S+|sk-[\w-]{8,}|[\w.+-]{1,128}@[\w.-]{1,255}\.\w+|(?<!\d)1[3-9]\d{9}(?!\d)|\b\d{17}[\dX]\b|(?<=://)[^/\s]+:[^/\s]+@','***',s)
+    s = re.sub(r'(?i)bearer\s+\S+|sk-[\w-]{8,}|adv_[\w-]{43}|[\w.+-]{1,128}@[\w.-]{1,255}\.\w+|(?<!\d)1[3-9]\d{9}(?!\d)|\b\d{17}[\dX]\b|(?<=://)[^/\s]+:[^/\s]+@','***',s)
     return re.sub(r'(?<=\?)\S+', '***', s)
 
 

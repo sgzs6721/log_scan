@@ -636,7 +636,7 @@ function Management({ d, tab, open, go, run, busy }) {
           <div className="grow">
             <b>{v.name}</b>
             <small>
-              {v.url || v.host}　{v.model || v.username || v.user}　
+              {v.url || v.host}　{v.authMode === "key" ? "任务 API Key" : v.model || v.username || v.user}　
               {v.engine === "dsh" ? "DSH" : v.engine ? "模型直连" : ""}
               {v.hasKey ? " · 凭据已加密" : ""}
             </small>
@@ -651,7 +651,7 @@ function Management({ d, tab, open, go, run, busy }) {
       {!list.length && (
         <Empty>
           {tab === "auto"
-            ? "连接 AutoDev，关联代码组件，跟踪修复和 Orbit 部署。"
+            ? "使用任务 API Key 连接 AutoDev，将可修复问题提交至绑定项目。"
             : "添加 OpenAI 兼容供应商，选择模型直连或 DSH。"}
           <button onClick={() => add(tab)}>添加{names[tab]}</button>
         </Empty>
@@ -1052,7 +1052,7 @@ function App({ user, logout, changed, logoutError, themeSwitch }) {
               <h3>3　修复与发布</h3>
               <p>
                 连接
-                AutoDev，编辑项目和日志源以选择项目和重点组件。可手动预览并提交，或在日志源开启自动提交修复。在
+                AutoDev，在项目中绑定项目 ID，按需指定重点组件。可手动预览并提交，或在日志源开启自动提交修复。在
                 AutoDev 完成审核。开启 AI
                 筛选的日志源会同步新任务进度，发布成功后按设定时长复查，复发时重新打开。
               </p>

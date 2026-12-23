@@ -9,7 +9,7 @@ def destination(c, source):
         return ''
     project = config(c, source['project'], 'project')
     auto = config(c, 'auto', 'auto')
-    return pack([auto['url'], auto['username'], project['remote'], sorted(source['repos']),
+    return pack([auto['url'], auto.get('keyId') or auto['username'], project['remote'], sorted(source['repos']),
                  source.get('fixAgent', True), source.get('deployVersion', '')])
 
 
