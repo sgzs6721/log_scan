@@ -18,7 +18,7 @@ class Pipeline(unittest.TestCase):
     def setUp(self):
         init()
         with db() as c:
-            for name in ['config','issues','events','scans','analysis','tasks','positions']:
+            for name in ['config','issues','events','scans','analysis','tracking','batches','tasks','positions']:
                 c.execute('delete from '+name)
             save(c,'local','server',dict(name='local'))
         self.folder=Path(tempfile.mkdtemp(dir=LOCAL))

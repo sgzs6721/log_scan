@@ -64,6 +64,12 @@ const taskNames = {
   queued: "排队中",
   awaiting_review: "等待审核",
   running: "执行中",
+  editing: "修改代码",
+  committing: "提交代码",
+  testing: "测试中",
+  merging: "合并中",
+  pushing: "推送中",
+  cancelling: "取消中",
   failed: "失败",
   cancelled: "已取消",
 };
@@ -353,6 +359,52 @@ function Health({ d, id }) {
     </small>
   );
 }
+function AutomationStatus({ d, source, run, busy }) {
+  const recent = d.health.find((h) => h.source === source.id);
+  const next = recent && recent.ts + source.interval * 60;
+  const groups = (d.batches || []).filter((b) => b.source === source.id);
+  return (
+    <>
+      {source.enabled && !!source.interval && (
+        <small>
+          下次采集　
+          {next && next > Date.now() / 1000 ? time(next, true) : "等待调度"}
+        </small>
+      )}
+      {source.triage && (
+        <small className="green">
+          AI 筛选 · {source.fix ? "自动提交 AutoDev" : "仅分析"} · 发布后观察{" "}
+          {source.watchMinutes} 分钟
+        </small>
+      )}
+      {groups.map((b) => (
+        <div key={b.state} className="row">
+          <small className={b.state === "重试中" ? "gold" : ""}>
+            {b.state === "完成"
+              ? "最近筛选"
+              : "AI " + b.state + " " + b.count + " 批"}
+            {b.detail && " · " + b.detail}
+            {b.state === "重试中" && " · " + time(b.due, true) + " 重试"}
+            {b.state !== "完成" &&
+              (!source.enabled || !source.triage) &&
+              "（已暂停）"}
+          </small>
+          {source.enabled && source.triage && b.state === "重试中" && (
+            <button
+              className="plain green"
+              disabled={busy}
+              onClick={() =>
+                run(() => api("automation/retry", { source: source.id }))
+              }
+            >
+              用当前模型重试
+            </button>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
 function Management({ d, tab, open, go, run, busy }) {
   const add = (kind, item = {}) => open("config", { kind, ...item });
   if (tab === "project")
@@ -398,6 +450,14 @@ function Management({ d, tab, open, go, run, busy }) {
                       · {s.limit} KiB · {s.zone}
                     </small>
                     <Health d={d} id={s.id} />
+                    {!s.demo && (
+                      <AutomationStatus
+                        d={d}
+                        source={s}
+                        run={run}
+                        busy={busy}
+                      />
+                    )}
                   </div>
                   {!s.demo && (
                     <button onClick={() => add("source", s)}>编辑</button>
@@ -480,6 +540,36 @@ function Management({ d, tab, open, go, run, busy }) {
               <small>
                 {time(t.ts, true)} · {taskNames[t.state] || t.state}　{t.detail}
               </small>
+              <small>
+                {t.automatic ? "自动提交" : "手动提交"} ·{" "}
+                {d.map[t.source]?.name}
+                {t.recurrence
+                  ? " · 已复发 " + time(t.recurrence, true)
+                  : t.verified
+                    ? " · 观察期未复发 " + time(t.verified, true)
+                    : t.deployed
+                      ? " · 发布后观察中 " + time(t.deployed, true)
+                      : t.state === "success" && !t.deployment
+                        ? " · 尚未收到发布回执"
+                        : ""}
+              </small>
+              {t.error && (
+                <div className="row">
+                  <small className="gold">
+                    {t.error} · 第 {t.attempts} 次失败 · {time(t.due, true)}{" "}
+                    重试
+                  </small>
+                  <button
+                    className="plain green"
+                    disabled={busy}
+                    onClick={() =>
+                      run(() => api("automation/retry", { task: t.id }))
+                    }
+                  >
+                    立即重试
+                  </button>
+                </div>
+              )}
               {t.deployment && <pre>{fmt(JSON.parse(t.deployment))}</pre>}
               <details>
                 <summary>任务请求</summary>
@@ -949,19 +1039,22 @@ function App({ user, logout, changed, logoutError, themeSwitch }) {
               <h3>1　接入项目</h3>
               <p>
                 切换到正式空间。添加 SSH 服务器或将日志放到 {d.local}
-                ，在项目管理中添加项目和日志源，测试匹配。
+                ，在项目管理中添加项目和日志源，测试匹配。按日志源填写采集间隔，0
+                为手动，1 至 1440 为间隔分钟数。
               </p>
               <h3>2　读取并诊断</h3>
               <p>
                 在 AI
-                设置中选择供应商、模型和调用方式。在工作台读取日志，查看读取记录中的文件与字节范围。异常按日志源和错误摘要聚合，点击条目进行分析。
+                设置中选择供应商、模型和调用方式。在工作台读取日志，查看读取记录中的文件与字节范围。项目与日志源均可填写
+                AI 分析指令。启用 AI
+                筛选后，所有新增日志行会先脱敏，再分批分析。
               </p>
               <h3>3　修复与发布</h3>
               <p>
                 连接
-                AutoDev，编辑项目和日志源以选择项目和重点组件。诊断后预览并提交修复，在
-                AutoDev
-                完成审核。回到修复任务同步发布结果。核对后将问题标记为已解决，复发时将重新打开。
+                AutoDev，编辑项目和日志源以选择项目和重点组件。可手动预览并提交，或在日志源开启自动提交修复。在
+                AutoDev 完成审核。开启 AI
+                筛选的日志源会同步新任务进度，发布成功后按设定时长复查，复发时重新打开。
               </p>
               <button
                 className="primary"

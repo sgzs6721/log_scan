@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .batches import enqueue, mark_recurrence
 from .store import HOME, LOCAL, config, db, now, pack, rows
 
 reader = Path(__file__).with_name('reader.py')
@@ -81,7 +82,7 @@ def run_reader(cmd, path, positions, limit, selection):
     return result
 
 
-def parse_line(line, zone, fallback):
+def parse_line(line, zone, fallback, include_info=False):
     message, prefix = line, ''
     if line.startswith('{'):
         try:
@@ -109,6 +110,8 @@ def parse_line(line, zone, fallback):
         level = 'ERROR'
     elif warning.search(check) or code:
         level = 'WARN'
+    elif include_info:
+        level = 'INFO'
     else:
         return None
     title = mask(re.sub(r'^\[?(?:ERROR|FATAL|WARN(?:ING)?|CRITICAL)\b[\] :|-]*','',message,flags=re.I))[:200] or level
@@ -141,6 +144,33 @@ def entries(raw, offset, zone, scope, warn):
         yield pending
 
 
+def fingerprint(sid, level, title):
+    normalized = re.sub(r'(?i)\b[0-9a-f-]{12,}\b|\b\d+\b','#',title)
+    return digest(sid, level, normalized, title[:8] if title.startswith('HTTP ') else '')
+
+
+def record_event(c,sid,rid,iid,eid,level,title,ts,file,offset,sample):
+    if not c.execute('insert or ignore into events values(?,?,?,?,?,?,?)',
+                     (eid,iid,ts,file,offset,sample,rid)).rowcount:
+        return False
+    c.execute("""insert into issues(id,source,level,title,first,last,amount) values(?,?,?,?,?,?,1)
+        on conflict(id) do update set amount=amount+1,first=min(first,excluded.first),
+        last=max(last,excluded.last),status=case when status='已解决' and excluded.last>=last
+        then '待处理' else status end""",(iid,sid,level,title,ts,ts))
+    return True
+
+
+def screen_lines(sid, file, raw):
+    offset = file['start']
+    for data in raw.split(b'\n')[:-1]:
+        text = mask(data.decode('utf8','replace').rstrip('\r'))
+        if text.strip():
+            eid = digest(sid, file['key'], offset, hashlib.sha256(data).hexdigest())
+            for start in range(0,len(text),16000):
+                yield dict(offset=offset, eid=eid, text=text[start:start+16000])
+        offset += len(data)+1
+
+
 def scan(sid, scope='', limit=None):
     lock = locks.setdefault(sid,threading.Lock())
     if not lock.acquire(blocking=False):
@@ -158,12 +188,16 @@ def scan(sid, scope='', limit=None):
         try:
             files = fetch(s,server,positions,(limit or s['limit'])*1024)
             zone = ZoneInfo(s['zone'])
-            lines = size = hits = added = 0
+            lines = size = hits = added = queued = 0
             new = set()
             with db() as c:
                 c.execute('begin immediate')
                 if s != config(c,sid) or server != config(c,s['server']):
                     raise ValueError('配置发生变化，请重新读取')
+                if s.get('triage') and c.execute(
+                    "select count(*) from batches where source=? and data is not null",(sid,)).fetchone()[0] >= 1000:
+                    if not scope and any(f['end']>f['start'] for f in files):
+                        raise ValueError('AI 待处理批次达到 1000，暂缓读取，进度已保留。请检查模型或重试。')
                 for f in files:
                     raw = base64.b64decode(f.pop('content'))
                     lines += raw.count(b'\n')
@@ -173,22 +207,19 @@ def scan(sid, scope='', limit=None):
                     for level,title,ts,offset,sample,content_hash in entries(raw,f['start'],zone,scope,s['warn']):
                         hits += 1
                         f['hits'] += 1
-                        normalized = re.sub(r'(?i)\b[0-9a-f-]{12,}\b|\b\d+\b','#',title)
-                        iid = digest(sid, level, normalized, title[:8] if title.startswith('HTTP ') else '')
+                        iid = fingerprint(sid,level,title)
                         eid = digest(sid, f['key'], offset, sample.split('\n')[0] if s.get('demo') else content_hash)
-                        if not c.execute('insert or ignore into events values(?,?,?,?,?,?,?)',
-                                     (eid,iid,ts,f['name'],offset,sample[:6000],rid)).rowcount:
-                            continue
-                        added += 1
-                        c.execute("""insert into issues(id,source,level,title,first,last,amount) values(?,?,?,?,?,?,1)
-                            on conflict(id) do update set amount=amount+1,first=min(first,excluded.first),
-                            last=max(last,excluded.last),status=case when status='已解决' and excluded.last>=last
-                            then '待处理' else status end""",(iid,sid,level,title,ts,ts))
-                        new.add(iid)
+                        if record_event(c,sid,rid,iid,eid,level,title,ts,f['name'],offset,sample):
+                            added += 1
+                            new.add(iid)
+                            if not scope and s.get('triage'):
+                                mark_recurrence(c,iid,rid,ts)
+                    if raw and not scope and s.get('triage') and not s.get('demo'):
+                        queued += enqueue(c,s,rid,f['name'],screen_lines(sid,f,raw))
                     c.execute('insert or replace into positions values(?,?,?,?)',(sid,scope,f['key'],pack(f)))
                 c.execute("""update scans set state='完成',files=?,bytes=?,lines=?,hits=?,added=? where id=?""",
                           (pack(files),size,lines,hits,added,rid))
-            return dict(id=rid,lines=lines,hits=hits,added=added,more=any(f['size']>f['end'] for f in files),issues=sorted(new))
+            return dict(id=rid,queued=queued,lines=lines,hits=hits,added=added,more=any(f['size']>f['end'] for f in files),issues=sorted(new))
         except Exception as exc:
             with db() as c:
                 c.execute("update scans set state='失败',error=? where id=?",(mask(str(exc))[:350],rid))

@@ -1526,3 +1526,47 @@ button.danger {
     max-width: 86px;
   }
 }
+
+.flowOptions {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+}
+.flowOptions .check {
+  font-weight: 500;
+  color: var(--fg);
+}
+.flowOptions small {
+  line-height: 1.65;
+}
+.dialog textarea {
+  background: var(--inset);
+  color: var(--fg);
+  font: inherit;
+  font-size: 14px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  resize: vertical;
+  padding: 10px 13px;
+}
+.dialog textarea::placeholder {
+  color: var(--placeholder);
+}
+.intervalChoices {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.intervalChoices button {
+  min-height: 32px;
+  padding: 4px 9px;
+  font-size: 13px;
+  flex: 1;
+}
+.intervalChoices button[aria-pressed="true"] {
+  background: var(--green-surface);
+  border-color: var(--green);
+  color: var(--green);
+}

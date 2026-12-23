@@ -69,6 +69,19 @@ def init():
         create table if not exists tasks(id integer primary key, issue text, ts integer, url text, remote text,
           state text, deployment text, detail text, payload text);
         create table if not exists audit(id integer primary key, ts integer, action text, detail text);
+        create table if not exists batches(
+          id integer primary key, source text not null, scan integer not null, data blob,
+          state text default '待筛选', due integer default 0, attempts integer default 0,
+          detail text default '', updated integer not null, provider text not null, route text not null);
+        create index if not exists batch_due on batches(state,due,id);
+        create index if not exists batch_source on batches(source,scan);
+        create index if not exists task_issue on tasks(issue,id);
+        create table if not exists tracking(
+          task integer primary key, source text not null, route text not null, due integer default 0,
+          attempts integer default 0, error text default '', deployed integer, baseline integer,
+          verified integer, recurrence integer);
+        create index if not exists track_due on tracking(due);
+        update batches set state='待筛选' where state='筛选中';
         update scans set state='中断',error='进程退出，未推进游标' where state='读取中';
         update tasks set state='需核对' where state='提交中';
         """)

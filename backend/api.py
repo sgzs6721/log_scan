@@ -14,7 +14,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, demo
+from . import auth, demo, automation
+from .batches import observe, provider_key
 from .integrations import AI_LIMITS, AutoDev, dsh_binary, ask, diagnose, endpoint, models, payload, submit, sync_task
 from .reader import matcher
 from .scan import fetch, scan
@@ -25,7 +26,9 @@ def collect(sid, scope='', limit=None):
     report = scan(sid,scope,limit)
     with db() as c:
         source = config(c,sid)
-        if source['auto'] and not scope:
+        if source.get('triage') and not scope:
+            observe(c,source)
+        if source['auto'] and not source.get('triage') and not scope:
             candidates = [v for v in report['issues'] if c.execute("""
               select id from issues where id=? and level='ERROR' and status='待处理'
               and not exists(select 1 from analysis where issue=? and ts>?)""",(v,v,now()-86400)).fetchone()][:3]
@@ -54,9 +57,20 @@ def tick():
                     pass
 
 
+async def worker(stage):
+    while True:
+        try:
+            if await asyncio.to_thread(automation.work,stage):
+                continue
+        except Exception as exc:
+            with db() as c:
+                audit(c,'自动化调度异常',str(exc)[:160])
+        await asyncio.sleep(3)
+
+
 async def schedule():
     while True:
-        await asyncio.sleep(20)
+        await asyncio.sleep(5)
         try:
             await asyncio.to_thread(tick)
         except Exception as e:
@@ -69,9 +83,14 @@ async def lifespan(app):
     init()
     auth.init_accounts()
     demo.seed()
-    job = asyncio.create_task(schedule())
-    yield
-    job.cancel()
+    jobs = [asyncio.create_task(schedule()), asyncio.create_task(worker('screen')),
+            asyncio.create_task(worker('track'))]
+    try:
+        yield
+    finally:
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs,return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
@@ -147,7 +166,10 @@ def validate(c, data):
     def field(name, default=''):
         return str(data.get(name,default)).strip()
     def number(name, low, high, default):
-        value = int(data.get(name,default))
+        raw = data.get(name,default)
+        if type(raw) is not int and not (isinstance(raw,str) and re.fullmatch(r'[0-9]{1,8}',raw)):
+            raise ValueError(f'请填写 {low} 至 {high} 的整数')
+        value = int(raw)
         if not low<=value<=high:
             raise ValueError(f'数值范围为 {low} 至 {high}')
         return value
@@ -155,7 +177,12 @@ def validate(c, data):
     secret = ''
     if not body['name']:
         raise ValueError('请填写名称')
+    if kind in ('project','source'):
+        body['instructions'] = field('instructions')
+        if len(body['instructions']) > 2000:
+            raise ValueError('AI 分析指令最多 2000 字')
     if kind=='project':
+        body['stack'] = field('stack')[:300]
         body.update(remote=field('remote'),environment=field('environment','生产'))
         if old and body['remote']!=old['remote']:
             for r in c.execute("select body from config where kind='source'"):
@@ -185,9 +212,28 @@ def validate(c, data):
             ZoneInfo(body['zone'])
         except ZoneInfoNotFoundError:
             raise ValueError('无效时区')
+        for option in ('triage','fix','fixAgent'):
+            if option in data and type(data[option]) is not bool:
+                raise ValueError('自动化开关格式无效')
+        body.update(triage=data.get('triage',False),fix=data.get('fix',False),
+                    fixAgent=data.get('fixAgent',True),deployVersion=field('deployVersion'),
+                    watchMinutes=number('watchMinutes',1,43200,60))
+        if body['triage']:
+            body['auto'] = False
+            if not body['provider']:
+                raise ValueError('AI 筛选需要选择供应商')
+        if body['deployVersion'] and not body['fix']:
+            raise ValueError('请先开启自动提交修复')
+        if body['fix']:
+            if not body['triage'] or not body['repos'] or not project.get('remote'):
+                raise ValueError('自动提交需要开启 AI 筛选并绑定 AutoDev 项目和重点组件')
+            if not c.execute("select 1 from config where kind='auto'").fetchone():
+                raise ValueError('请先配置 AutoDev 连接')
         if body['provider'] or body['auto']:
             config(c,body['provider'],'provider')
-        if not isinstance(body['repos'],list) or (body['repos'] and not project['remote']):
+        if (not isinstance(body['repos'],list) or (body['repos'] and not project['remote'])
+                or not all(isinstance(r,str) and r.strip() for r in body['repos'])
+                or len(set(body['repos']))!=len(body['repos'])):
             raise ValueError('请先绑定 AutoDev 项目')
     elif kind in ('auto','provider'):
         body['url'] = endpoint(field('url'))
@@ -248,7 +294,7 @@ def remove(data:dict):
             raise ValueError('内置配置不能删除')
         for r in c.execute("select body from config where kind='source'"):
             s=json.loads(r[0])
-            if key in (s['server'],s['project'],s['provider']):
+            if key in (s['server'],s['project'],s['provider']) or (key=='auto' and s.get('fix')):
                 raise ValueError('仍有关联日志源，请先解除绑定')
         if c.execute('select 1 from scans where source=?',(key,)).fetchone():
             raise ValueError('已有读取历史，请停用日志源以保留审计记录')
@@ -289,9 +335,15 @@ def state(hours:int=24, demoMode:bool=True, project:str='', until:int=0):
             from events e join issues i on e.issue=i.id where e.ts>? and e.ts<=?
             and i.source in (select value from json_each(?)) group by bucket,i.level""",
             start,hours*75,start,end,args)
-        tasks=rows(c,"""select t.*,i.source,i.title from tasks t join issues i on t.issue=i.id
+        batches=rows(c,"""select source,state,count(*) as count,min(due) as due,max(updated) as updated,
+              (select detail from batches x where x.source=b.source and x.state=b.state
+               order by x.updated desc,x.id desc limit 1) as detail
+              from batches b where source in (select value from json_each(?)) group by source,state""",args)
+        tasks=rows(c,"""select t.*,i.source,i.title,w.attempts,w.error,w.due,w.deployed,w.verified,w.recurrence,
+                length(w.route)>0 as automatic from tasks t join issues i on t.issue=i.id
+                left join tracking w on t.id=w.task
                 where i.source in (select value from json_each(?)) order by t.id desc limit 200""",args)
-        return dict(configs=configs,health=health,issues=issues,counts=counts,scans=scans,tasks=tasks,start=start,end=end,
+        return dict(configs=configs,health=health,issues=issues,counts=counts,scans=scans,batches=batches,tasks=tasks,start=start,end=end,
           audit=rows(c,'select * from audit order by id desc limit 100'),
           local=os.getenv('LOGSCAN_ROOT',str(LOCAL)),dsh=dsh_binary(),aiLimits=AI_LIMITS)
 
@@ -329,6 +381,27 @@ def change(iid:str,action:str,data:dict):
             audit(c,data['status'],iid)
             return {}
     raise ValueError('不支持的操作')
+
+
+@app.post('/api/automation/retry')
+def retry(data:dict):
+    with db() as c:
+        c.execute('begin immediate')
+        if 'task' in data:
+            tid = data['task']
+            task = one(c,'select * from tracking where task=?',tid)
+            if task['deployed'] or not task['error']:
+                raise ValueError('任务当前无需重试')
+            c.execute('update tracking set due=? where task=?',(now(),tid))
+            audit(c,'重试任务',str(tid))
+        else:
+            s = config(c,data['source'],'source')
+            if not s.get('triage') or not s['enabled']:
+                raise ValueError('请启用日志源和 AI 筛选')
+            c.execute("""update batches set due=?,provider=? where source=? and state='重试中'""",
+                      (now(),provider_key(c,s),s['id']))
+            audit(c,'重试 AI 筛选',s['name'])
+    return {}
 
 
 @app.post('/api/sync')

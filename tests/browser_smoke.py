@@ -18,12 +18,19 @@ class Fake(BaseHTTPRequestHandler):
             return self.send_json({},True)
         if self.path=='/v1/chat/completions':
             assert 'supersecret' not in str(data)
+            prompt=data['messages'][-1]['content']
+            if '逐条检查新增日志' in prompt:
+                assert '订单金额' in prompt and 'Spring Boot' in prompt
+                assert '重复支付' in prompt and 'duplicate charge' in prompt
+                result=dict(findings=[dict(line=1,severity='ERROR',title='double charge',cause='double write',
+                                           fix='ensure idempotence',test='test duplicate order',repair=True)])
+                return self.send_json(dict(choices=[dict(message=dict(content=json.dumps(result)))]))
             return self.send_json(dict(choices=[dict(message=dict(content='模拟根因：返回字段缺失'))]))
         assert self.path=='/api/tasks' and self.headers['Cookie']=='autodev_session=test'
         assert data['execution']['completion']=='confirm' and data['execution']['autoDeploy']
         assert data['repositoryIds']==['r1']
         tasks.append(data)
-        self.send_json(dict(id='fakeid',status='queued'))
+        self.send_json(dict(id='fakeid' if len(tasks)==1 else 'autoid',status='queued'))
 
     def do_GET(self):
         if self.path=='/v1/models':
@@ -150,6 +157,8 @@ def test_browser(p,base,remote,directory):
     click('项目管理')
     click('添加项目')
     field('项目名称','系统测试')
+    field('技术栈','Spring Boot')
+    field('项目 AI 分析指令','核对订单金额')
     click('加载 AutoDev 项目与组件')
     select('AutoDev 项目','proj')
     save()
@@ -201,6 +210,44 @@ def test_browser(p,base,remote,directory):
     p.get_by_text('D-123',exact=False).wait_for()
     assert len(tasks)==1 and not errors,errors
     print('PASS: responsive UI, local source, incremental scans, redaction, model, AutoDev and deployment sync')
+
+    click('项目管理')
+    click('编辑')
+    click('5 分钟')
+    assert p.get_by_label('采集间隔（分钟）').input_value()=='5'
+    field('采集间隔（分钟）','7')
+    field('日志源 AI 分析指令','重点检查重复支付')
+    p.get_by_label('AI 筛选全部新增日志').check()
+    p.get_by_label('自动提交可修复问题到 AutoDev').check()
+    click('加载 AutoDev 项目与组件')
+    p.get_by_text('审核推送后自动部署到',exact=False).click()
+    field('发布后观察时间（分钟）','15')
+    for width in (320,375,1360):
+        p.set_viewport_size({'width':width,'height':900})
+        assert p.locator('dialog .body').evaluate('el=>el.scrollWidth<=el.clientWidth')
+    save()
+    p.get_by_text('每 7 分钟',exact=False).wait_for()
+    p.get_by_text('下次采集',exact=False).wait_for()
+    click('编辑')
+    assert p.get_by_label('发布后观察时间（分钟）').input_value()=='15'
+    assert p.get_by_label('自动提交可修复问题到 AutoDev').is_checked()
+    click('关闭')
+    # Simulate time elapsed since the previous scan, then let the scheduler work.
+    import sqlite3
+    with (Path(directory)/'extra.log').open('a') as stream:
+        stream.write('INFO duplicate charge password=supersecret\n')
+    with sqlite3.connect(Path(directory).parent/'logs.sqlite') as c:
+        c.execute("update scans set ts=ts-500 where source not like 'sample%'")
+    deadline=time.monotonic()+22
+    while not len(tasks)>1 and time.monotonic()<deadline:
+        time.sleep(.3)
+    assert len(tasks)==2 and 'duplicate charge' in tasks[-1]['description'],len(tasks)
+    assert 'supersecret' not in str(tasks)
+    click('修复任务')
+    click('刷新数据')
+    p.get_by_text('double charge',exact=True).wait_for()
+    assert not errors,errors
+    print('PASS: scheduled incremental scan -> masked AI triage -> automatic AutoDev task')
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
