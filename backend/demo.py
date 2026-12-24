@@ -23,11 +23,11 @@ def seed_issue_preview(directory):
     with file.open('w') as out:
         for age, count, message in [
             (70000, 2, 'WARN HTTP 404 request completed'),
-            (65000, 4, 'WARN HTTP 409 request completed'),
             (32000, 4, 'ERROR automation task failed'),
             (31000, 1, 'ERROR HTTP 502 request completed'),
             (29000, 1, 'WARN HTTP 403 request completed'),
-            (60, 220, 'WARN HTTP 401 request completed'),
+            (6000, 220, 'WARN HTTP 401 request completed'),
+            (60, 6, 'WARN HTTP 409 request completed'),
         ]:
             for n in reversed(range(count)):
                 ts = datetime.fromtimestamp(end-age-n, zone)
