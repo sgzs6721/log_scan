@@ -731,10 +731,20 @@ tbody tr:hover {
   background: var(--green-surface);
   color: var(--green);
 }
-.ai {
+.ai,
+.plain.ignore {
+  display: inline-flex;
+  vertical-align: middle;
   color: var(--green);
   font-size: 13px;
   padding: 0;
+}
+.plain.ignore {
+  margin-left: 14px;
+  color: var(--secondary);
+}
+.plain.ignore:hover {
+  color: var(--green);
 }
 .tools {
   padding: 16px 20px;

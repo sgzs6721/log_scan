@@ -399,7 +399,8 @@ def change(iid:str,action:str,data:dict):
         if action=='preview':
             return dict(preview=payload(c,iid,data),url=config(c,'auto')['url'])
         if action=='update' and data['status'] in ['待处理','处理中','已解决','已忽略']:
-            c.execute('update issues set status=?,note=? where id=?',(data['status'],data.get('note','')[:2000],iid))
+            note = data['note'][:2000] if 'note' in data else None
+            c.execute('update issues set status=?,note=coalesce(?,note) where id=?',(data['status'],note,iid))
             audit(c,data['status'],iid)
             return {}
     raise ValueError('不支持的操作')

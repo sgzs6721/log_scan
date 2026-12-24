@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   Server,
   Boxes,
+  EyeOff,
   Sparkles,
   Plug,
   ScanLine,
@@ -73,7 +74,7 @@ const taskNames = {
   failed: "失败",
   cancelled: "已取消",
 };
-function IssueList({ d, short, open, all, initial }) {
+function IssueList({ d, short, open, all, initial, busy, ignore }) {
   const [q, search] = useState(""),
     [level, set] = useState(["ERROR", "WARN"].includes(initial) ? initial : ""),
     [status, mark] = useState(initial === "待处理" ? initial : ""),
@@ -81,7 +82,7 @@ function IssueList({ d, short, open, all, initial }) {
   const list = d.issues.filter(
     (i) =>
       (!level || level === i.level) &&
-      (!status || status === i.status) &&
+      (status ? status === i.status : i.status !== "已忽略") &&
       i.title.toLowerCase().includes(q.toLowerCase()),
   );
   return (
@@ -115,7 +116,7 @@ function IssueList({ d, short, open, all, initial }) {
             label="状态"
             value={status}
             onChange={mark}
-            options={[["", "全部状态"], ...statuses]}
+            options={[["", "未忽略"], ...statuses]}
           />
         </div>
       )}
@@ -168,6 +169,19 @@ function IssueList({ d, short, open, all, initial }) {
                           ? "AI 分析"
                           : "查看详情"}
                     </button>
+                    {d.admin && i.status !== "已忽略" && (
+                      <button
+                        className="plain ignore"
+                        disabled={busy}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          ignore(i.id);
+                        }}
+                      >
+                        <EyeOff size={15} />
+                        忽略
+                      </button>
+                    )}
                   </td>
                 </tr>
               );
@@ -990,6 +1004,13 @@ function App({ user, logout, changed, logoutError, themeSwitch }) {
               d={d}
               short={tab === "home"}
               initial={initial}
+              busy={busy}
+              ignore={(id) =>
+                run(async () => {
+                  await api(`issue/${id}/update`, { status: "已忽略" });
+                  say("已忽略，可在异常分析中筛选「已忽略」查看");
+                })
+              }
               open={(i) => open("issue", i)}
               all={() => go("issues")}
             />

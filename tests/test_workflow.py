@@ -180,9 +180,12 @@ class Workflow(unittest.TestCase):
         self.screen(decision(2,False))
         self.assertFalse(self.state()['tasks'])
         self.assertEqual(api.detail(r['issues'][0])['issue']['amount'],1)
+        api.change(r['issues'][0],'update',dict(status='处理中',note='已核对日志'))
         api.change(r['issues'][0],'update',dict(status='已忽略'))
         self.err.write_text('ERROR bad password=private\n')
         api.collect(self.src)
+        issue = api.detail(r['issues'][0])['issue']
+        self.assertEqual((issue['status'],issue['note']),('已忽略','已核对日志'))
         self.screen()
         self.assertFalse(self.state()['tasks'])
         self.assertFalse(automation.work('track'))
