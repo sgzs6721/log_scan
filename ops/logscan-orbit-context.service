@@ -1,0 +1,28 @@
+[Unit]
+Description=Export limited Orbit lifecycle and deployment gateway facts for LogScan
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=logscan-orbit-context
+Group=logscan
+SupplementaryGroups=adm
+RuntimeDirectory=logscan-orbit
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0027
+EnvironmentFile=/etc/logscan-orbit-context.conf
+ExecStart=/usr/bin/python3 -I /opt/logscan/orbit_context.py
+TimeoutStartSec=30
+MemoryMax=96M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX

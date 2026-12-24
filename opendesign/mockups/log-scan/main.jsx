@@ -33,6 +33,7 @@ import "@fontsource/fira-sans/latin-600.css";
 import "@fontsource/fira-code/latin-400.css";
 import "./style.css";
 import { Session, Accounts, Brand } from "./Accounts";
+import Evidence from "./Evidence";
 import Charts from "./Charts";
 import { names, Config, Scan, Repair } from "./Forms";
 import {
@@ -229,6 +230,38 @@ function Issue({ d, item, run, busy, open }) {
           {time(item.last, true)}
         </small>
       </div>
+      <section className="evidenceList">
+        <h3>请求与脱敏日志</h3>
+        {info.events.map((e, index) => (
+          <details key={e.id} open={index === 0}>
+            <summary>
+              {time(e.ts, true)} · {e.request?.reqId || e.file}{" "}
+              {e.request?.status && " · HTTP " + e.request.status}
+            </summary>
+            <Evidence event={e} sources={d.map} />
+            <details className="rawSample" open={!e.request?.route}>
+              <summary>
+                脱敏原文 · {e.file} @ {e.offset} B · 读取 #{e.scan}
+              </summary>
+              <pre>{e.sample}</pre>
+            </details>
+          </details>
+        ))}
+      </section>
+      {item.amount > 20 && (
+        <div className="actions">
+          <button disabled={!page} onClick={() => run(() => load(page - 1))}>
+            上一页
+          </button>
+          {page + 1}
+          <button
+            disabled={(page + 1) * 20 >= item.amount}
+            onClick={() => run(() => load(page + 1))}
+          >
+            下一页
+          </button>
+        </div>
+      )}
       {d.admin ? (
         <>
           <div className="row">
@@ -292,7 +325,8 @@ function Issue({ d, item, run, busy, open }) {
                 <input value={model} onChange={(e) => change(e.target.value)} />
               </label>
               <small>
-                本次将向所选模型发送最近 3 条脱敏样本，请先核对内容。
+                将发送最近 3
+                条以内的脱敏样本及其关联记录，可能包含同项目其他日志源的摘要。请先核对第一页的内容。
               </small>
             </>
           )}
@@ -339,27 +373,6 @@ function Issue({ d, item, run, busy, open }) {
           <pre>{a.result}</pre>
         </details>
       ))}
-      <h3>脱敏日志 · 按时间倒序</h3>
-      {info.events.map((e) => (
-        <div key={e.id}>
-          <small>
-            {time(e.ts, true)} · {e.file} @ {e.offset} B · 读取 #{e.scan}
-          </small>
-          <pre>{e.sample}</pre>
-        </div>
-      ))}
-      <div className="actions">
-        <button disabled={!page} onClick={() => run(() => load(page - 1))}>
-          上一页
-        </button>
-        {page + 1}
-        <button
-          disabled={(page + 1) * 20 >= item.amount}
-          onClick={() => run(() => load(page + 1))}
-        >
-          下一页
-        </button>
-      </div>
     </fieldset>
   );
 }
@@ -650,8 +663,11 @@ function Management({ d, tab, open, go, run, busy }) {
           <div className="grow">
             <b>{v.name}</b>
             <small>
-              {v.url || v.host}　{v.authMode === "key" ? "任务 API Key" : v.model || v.username || v.user}　
-              {v.engine === "dsh" ? "DSH" : v.engine ? "模型直连" : ""}
+              {v.url || v.host}　
+              {v.authMode === "key"
+                ? "任务 API Key"
+                : v.model || v.username || v.user}
+              　{v.engine === "dsh" ? "DSH" : v.engine ? "模型直连" : ""}
               {v.hasKey ? " · 凭据已加密" : ""}
             </small>
           </div>
@@ -1072,8 +1088,8 @@ function App({ user, logout, changed, logoutError, themeSwitch }) {
               </p>
               <h3>3　修复与发布</h3>
               <p>
-                连接
-                AutoDev，在项目中绑定项目 ID，按需指定重点组件。可手动预览并提交，或在日志源开启自动提交修复。在
+                连接 AutoDev，在项目中绑定项目
+                ID，按需指定重点组件。可手动预览并提交，或在日志源开启自动提交修复。在
                 AutoDev 完成审核。开启 AI
                 筛选的日志源会同步新任务进度，发布成功后按设定时长复查，复发时重新打开。
               </p>

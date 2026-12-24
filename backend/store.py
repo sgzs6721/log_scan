@@ -64,6 +64,19 @@ def init():
           file text, offset integer, sample text, scan integer);
         create index if not exists events_time on events(ts);
         create index if not exists byissue on events(issue,ts);
+        create table if not exists signals(
+          seq integer primary key, eid text unique, source text, project text, ts integer,
+          request text, trace text, endpoint text, category text, body text);
+        create index if not exists signal_source on signals(source,seq);
+        create index if not exists signal_file on signals(source,json_extract(body,'$.file'),json_extract(body,'$.offset'));
+        create index if not exists signal_req on signals(source,request,ts);
+        create index if not exists signal_trace on signals(project,trace,ts);
+        create index if not exists signal_endpoint on signals(source,endpoint,ts);
+        create index if not exists signal_side on signals(project,category,ts);
+        create table if not exists issue_alias(fingerprint text primary key, issue text);
+        create table if not exists event_context(eid text primary key, body text);
+        create table if not exists log_tail(source text, scope text, filekey text, generation integer,
+          end integer, eid text, primary key(source,scope,filekey));
         create table if not exists analysis(id integer primary key, issue text, ts integer,
           model text, result text, evidence text, state text);
         create table if not exists tasks(id integer primary key, issue text, ts integer, url text, remote text,

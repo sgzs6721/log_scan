@@ -100,7 +100,18 @@ printf '%s ERROR TypeError: order field missing token=fake-token\n' "$(date '+%Y
 
 只读取指定目录下最多 200 个普通文件，不递归，跳过隐藏文件、符号链接和常见压缩包。按 UTF-8 解析，换行符作为提交边界。没有换行的尾行会留待下一轮。单行超过额度时应提高上限或在上游分行。轮转后若旧文件仍匹配则沿用 inode 续读。旧文件已删除、压缩或不匹配时，无法补回未读内容。按日期回查需要扫描文件内容，大文件可分轮继续。截断后相同位置完全相同的行可能被去重。
 
-解析支持常见文本、JSON 行、Java 堆栈、前端 TypeError、Nginx 访问日志、HTTP 4xx/5xx、中英文错误和超时等。启发式规则存在误报和漏报，单行解析取前 32 KiB，堆栈合并限同批次，单个证据片段最多保存 6000 字符。未开启筛选时不保留普通 INFO 原文。手机号、邮箱、常见密钥字段、Cookie、Authorization 和 URL 参数采用规则脱敏，业务私有字段需在写日志时先行清洗。模型建议的代码修复仍需人工审核。
+解析支持常见文本、JSON 行、Java 堆栈、前端 TypeError、Nginx 访问日志、HTTP 4xx/5xx、中英文错误和超时等。启发式规则存在误报和漏报，单行解析取前 32 KiB，同一文件连续读取时可跨批拼接堆栈，单个证据片段最多保存 6000 字符。普通 INFO 可保留脱敏摘要用于关联。手机号、邮箱、常见密钥字段、Cookie、Authorization 和 URL 参数采用规则脱敏，业务私有字段需在写日志时先行清洗。模型建议的代码修复仍需人工审核。
+
+## 请求关联和证据
+
+异常详情按时间倒序展示请求方法、路由、状态、耗时、请求 ID、进程、上游、发布编号等可获取字段。展开「关联时间线」核对来源及文件偏移，展开「脱敏原文」查看异常和堆栈。
+
+- Fastify/Pino 可将入口和响应拆行写入。使用同一日志源、主机、PID 和 reqId 匹配前 5 分钟内的入口。也识别 requestId、traceId、trace_id、文本中的 traceId=、常见 Java 堆栈、Nginx 访问及错误日志。推荐每条日志写入全局唯一 traceId。缺少进程、主机或时间字段时，重复使用短 ID 可能误关联。
+- 新 HTTP 异常按源、级别、状态、方法、路由模板和可识别的异常类型区分。优先采用 route，数字、UUID 和发布编号等路径段归一化。后续成功只按同源、同方法、去查询串后的实际路径摘要核对，观察后 120 秒内的 2xx。它不代表业务成功或服务整体恢复。
+- 同一项目添加「网关」「系统」「部署」类型的文件源。使用共享 traceId、deployNo 关联。没有共同 ID 时，只将前后 2 秒的网关异常、前 30 秒至后 60 秒的启停和发布记录标为同期线索。无 ID 的普通异常还可展示同文件前后 10 秒内各 2 行脱敏摘要。日志源应配置正确时区。没有访问权限、未采集、没有时间戳或已轮转的记录可能无法匹配。
+- 每个源保留最近 12000 条关联索引，普通消息摘要至多 240 字，已保存的异常可另保留关联快照。诊断会发送最近 3 条以内样本和上下文，筛选每批附加上下文上限 16000 字符。开启前确认同项目内的日志允许共享。结构化 headers、body、payload、query 等字段会被遮盖，业务私有敏感字段仍需上游清洗。已观察到同路径成功的 502、503、504 只供人工核查，不自动派单。
+- 历史样本可用日期回查补充证据。维护时可在服务环境中运行 `python -m backend.backfill <日志源ID>`，最多复读文件起始 8 MiB，仅按原文件标识、偏移和内容匹配已有事件。不会推进采集游标、触发 AI 或派单。全部样本指向同一接口且无冲突的旧 HTTP 组沿用原 ID 和状态，混合历史组保留，避免错误分配已有任务。
+- 香港机可选的 `ops/orbit_context.py` 由独立 systemd 定时器每两分钟运行。固定过滤 Orbit HK 的进度请求网关故障、其后成功和 API 服务启停。仅输出时间、状态枚举、发布编号和偏移。只读当前 Nginx 文件尾部各 8 MiB 及 48 小时内最近 1000 条该单元管理日志。安装脚本至 /opt/logscan，两个 unit 至 /etc/systemd/system，在 /etc/logscan-orbit-context.conf 中设置 ORBIT_PROJECT、ORBIT_PORT 和 ORBIT_UNIT，服务使用动态用户和 adm 辅助组，输出 /run/logscan-orbit/context.json。通过 LogScan 的 systemd 单元配置 Wants 和 After 指向 logscan-orbit-context.service，并以 BindReadOnlyPaths=-/run/private/logscan-orbit:/run/logscan-orbit-view 只读挂载动态用户的摘要目录。仅对 LogScan 服务环境 LOGSCAN_ORBIT_SOURCE 指定的单一日志源启用。停用时关闭 logscan-orbit-context.timer 并移除该环境变量，原有异常快照保留。
 
 ## 设计与故障处理
 

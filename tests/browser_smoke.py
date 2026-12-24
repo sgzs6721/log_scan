@@ -199,6 +199,15 @@ def test_browser(p,base,remote,directory):
     click('关闭')
     click('监控概览')
     click('AI 分析')
+    p.get_by_text('15 秒后，同一方法和路径出现成功响应').wait_for()
+    assert 'GET /api/tasks/:id/deployment' in p.locator('.evidence').inner_text()
+    assert '收到请求' in p.locator('.evidence').inner_text()
+    for width in (320,375,1360):
+        p.set_viewport_size({'width':width,'height':900})
+        assert p.locator('dialog .body').evaluate('el=>el.scrollWidth<=el.clientWidth')
+    p.locator('.rawSample summary').click()
+    assert 'supersecret' not in p.locator('body').inner_text()
+    print('PASS: request timeline, recovery, raw sample and mobile layout')
     click('开始分析')
     p.get_by_text('模拟根因',exact=False).wait_for()
     assert 'supersecret' not in p.locator('body').inner_text()
@@ -260,7 +269,13 @@ if __name__=='__main__':
         folder=Path(tmp)/'logs'
         folder.mkdir()
         (folder/'extra.log').write_text('INFO Additional file\n')
-        (folder/'app.log').write_text('INFO Started\nERROR Missing data password=supersecret\n')
+        t=int(time.time())-20
+        lines=[]
+        for key,code,ts in [('req-demo-a',502,t),('req-demo-b',200,t+15)]:
+            attrs=dict(time=ts,reqId=key,pid=123,level=30)
+            lines.extend([dict(**attrs,req=dict(method='GET',url='/api/tasks/123/deployment?token=supersecret'),msg='incoming request'),
+                          dict(**attrs,res=dict(statusCode=code),msg='request completed',password='supersecret')])
+        (folder/'app.log').write_text(''.join(json.dumps(v)+'\n' for v in lines))
         subprocess.run(['.venv/bin/python','-m','backend.auth'],env={**os.environ,'LOGSCAN_DATA':tmp},
                        input=b'admin-test-password\n',check=True)
         proc=subprocess.Popen(['.venv/bin/python','-m','backend'],env={**os.environ,'PORT':str(port),

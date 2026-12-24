@@ -1584,3 +1584,76 @@ button.danger {
   border-color: var(--green);
   color: var(--green);
 }
+.evidenceList > details {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0;
+}
+.evidenceList > details > summary {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.evidence dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 12px;
+  padding: 14px;
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin: 10px 0;
+}
+.evidence dl div:first-child {
+  grid-column: 1/-1;
+}
+.evidence dt,
+.evidence p,
+.rawSample summary {
+  color: var(--muted);
+  font-size: 12px;
+}
+.evidence dd {
+  margin: 3px 0 0;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+.evidence .followup {
+  color: var(--green);
+  font-weight: 600;
+}
+.evidence ol {
+  list-style: none;
+  padding-left: 7px;
+}
+.evidence li {
+  border-left: 1px solid var(--control-border);
+  padding: 0 0 13px 17px;
+  font-size: 13px;
+  position: relative;
+}
+.evidence li::before {
+  content: "";
+  position: absolute;
+  left: -4.5px;
+  top: 6px;
+  width: 8px;
+  height: 8px;
+  background: var(--blue);
+  border-radius: 50%;
+}
+.evidence li[data-type="异常"]::before {
+  background: var(--red);
+}
+.evidence li[data-type="异常"] b {
+  color: var(--red);
+}
+.evidence li time {
+  font: 12px var(--mono);
+  margin-right: 5px;
+}
+.evidence li:last-child {
+  padding-bottom: 0;
+}
+.evidence li small {
+  color: var(--muted);
+  font-size: 11px;
+}

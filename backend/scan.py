@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import io
 import os
 import re
 import shlex
@@ -11,22 +12,17 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from . import evidence
+from .privacy import mask
 from .batches import enqueue, mark_recurrence
 from .store import HOME, LOCAL, config, db, now, pack, rows
 
 reader = Path(__file__).with_name('reader.py')
 locks = {}
-stamp = re.compile(r'\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?|\d{2}/[A-Za-z]{3}/\d{4}:\d\d:\d\d:\d\d [+-]\d{4}')
+stamp = re.compile(r'\d{4}[-/]\d\d[-/]\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?|\d{2}/[A-Za-z]{3}/\d{4}:\d\d:\d\d:\d\d [+-]\d{4}')
 failure = re.compile(r'(?i)\b(?:fatal|critical|panic|error|severe|uncaught|unhandledrejection|traceback|failed|timeout|\w*(?:Exception|Error))\b|异常|报错|失败|超时|崩溃')
 warning = re.compile(r'(?i)\bwarn(?:ing)?\b|警告|告警')
 http = re.compile(r'(?:HTTP/[\d.]+["\s]+|status(?:Code)?["\s:=]+)([45]\d\d)\b',re.I)
-sensitive = re.compile(r'''(?ix)(["']?\b(?:password|passwd|pwd|secret|access[_-]?token|refresh[_-]?token|token|api[_-]?key|session(?:id)?|authorization|cookie|set-cookie|x-api-key|身份证|手机号)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\r\n]+)''')
-
-
-def mask(s):
-    s = sensitive.sub(r'\1***',s)
-    s = re.sub(r'(?i)bearer\s+\S+|sk-[\w-]{8,}|adv_[\w-]{43}|[\w.+-]{1,128}@[\w.-]{1,255}\.\w+|(?<!\d)1[3-9]\d{9}(?!\d)|\b\d{17}[\dX]\b|(?<=://)[^/\s]+:[^/\s]+@','***',s)
-    return re.sub(r'(?<=\?)\S+', '***', s)
 
 
 def digest(*args):
@@ -82,69 +78,131 @@ def run_reader(cmd, path, positions, limit, selection):
     return result
 
 
-def parse_line(line, zone, fallback, include_info=False):
-    message, prefix = line, ''
+def parse(line, zone, fallback):
+    message, prefix, obj, raw = line, '', {}, None
     if line.startswith('{'):
         try:
             obj = json.loads(line)
+            if not isinstance(obj,dict):
+                obj = {}
             prefix = str(obj.get('level') or obj.get('severity') or '')
-            message = str(obj.get('message') or obj.get('msg') or obj.get('error') or line)
-            raw = obj.get('timestamp') or obj.get('time') or obj.get('ts')
+            prefix = {'40':'WARN','50':'ERROR','60':'FATAL'}.get(prefix,prefix)
+            message = next((obj[k] for k in ('message','msg','event','error') if isinstance(obj.get(k),str) and obj[k]),prefix)
+            raw = obj.get('timestamp') or obj.get('time') or obj.get('ts') or obj.get('@timestamp')
             if isinstance(raw,(int,float)):
                 fallback = int(raw/1000 if raw>1e11 else raw)
-        except (ValueError, AttributeError, OverflowError):
+        except (ValueError, AttributeError, OverflowError, RecursionError):
             pass
-    t = stamp.search(line[:2048])
+    t = stamp.search(str(raw) if obj else line[:2048])
     if t:
         val = t[0]
         try:
-            date = datetime.strptime(val,'%d/%b/%Y:%H:%M:%S %z') if '/' in val else datetime.fromisoformat(val)
+            if val[2]=='/':
+                date = datetime.strptime(val,'%d/%b/%Y:%H:%M:%S %z')
+            else:
+                date = datetime.fromisoformat(val.replace('/','-'))
             fallback = int((date if date.tzinfo else date.replace(tzinfo=zone)).timestamp())
         except (ValueError,OverflowError):
             pass
-        if message == line:
+        if not obj:
             message = line[t.end():].lstrip('] -')
-    code = http.search(line)
+    if fallback is not None and not 0 <= fallback <= 253402214400:
+        fallback = None
+    return message, prefix, obj, fallback
+
+
+def classify(message,prefix,code,include_info=False):
     check = prefix+' '+message
-    if failure.search(check) or (code and code[1][0]=='5'):
+    if failure.search(check) or (code and code>=500):
         level = 'ERROR'
-    elif warning.search(check) or code:
+    elif warning.search(check) or (code and code>=400):
         level = 'WARN'
     elif include_info:
         level = 'INFO'
     else:
         return None
     title = mask(re.sub(r'^\[?(?:ERROR|FATAL|WARN(?:ING)?|CRITICAL)\b[\] :|-]*','',message,flags=re.I))[:200] or level
-    if code:
-        route = re.search(r'(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) [^? "]+',line)
-        title = 'HTTP '+code[1]+' '+(mask(route[0]) if route else title)
-    return level,title,fallback
+    if code and code>=400:
+        title = 'HTTP '+str(code)+' '+title
+    return level,title
 
 
-def entries(raw, offset, zone, scope, warn):
-    pending = None
-    for data in raw.split(b'\n')[:-1]:
+def parse_line(line, zone, fallback, include_info=False):
+    message,prefix,_,ts = parse(line,zone,fallback)
+    code = http.search(line)
+    result = classify(message,prefix,int(code[1]) if code else None,include_info)
+    return (*result,ts) if result else None
+
+
+def ingest(c,s,f,raw,zone,scope,rid,backfill=False):
+    sid,offset = s['id'],f['start']
+    tail = c.execute("""select eid from log_tail where source=? and scope=? and filekey=?
+                        and generation=? and end=?""",(sid,scope,f['key'],f['generation'],offset)).fetchone()
+    pending = tail[0] if tail and not backfill else None
+    hits=added=0
+    groups=set()
+    ids=[]
+    collected=now()
+    for chunk in io.BytesIO(raw):
+        data=chunk[:-1]
+        pos,offset = offset,offset+len(data)+1
         line = data[:32768].decode('utf-8','replace').rstrip('\r')
-        if pending and re.match(r'^(?:\s+|Caused by:|Suppressed:|\.\.\. )',line) and not stamp.match(line.lstrip()):
-            if len(pending[4]) < 6000:
-                pending[4] += '\n'+mask(line)[:2048]
+        if pending and re.match(r'^(?:\s+|Caused by:|Suppressed:|\.\.\. )',line) and not stamp.match(line.lstrip()) and not line.lstrip().startswith('{'):
+            if not backfill and pending!="duplicate":
+                c.execute("update events set sample=substr(sample || ?,1,6000) where id=? and length(sample)<6000",
+                          ('\n'+mask(line)[:2048],pending))
+            continue
+        pending=None
+        if not line.strip():
+            continue
+        message,prefix,obj,ts=parse(line.strip(),zone,None)
+        if scope and (ts is None or datetime.fromtimestamp(ts,zone).date().isoformat()!=scope):
+            continue
+        eid=digest(sid,f['key'],pos,mask(line)[:4096] if s.get('demo') else hashlib.sha256(data).hexdigest())
+        fact=evidence.facts(line,obj,ts if ts is not None else collected,s,f['name'],pos,eid,message)
+        result=classify(message,prefix,fact.get('status'))
+        if fact.get('category')=='网关' and fact.get('error') and not result:
+            result=('ERROR',fact['error'])
+        if obj and (obj.get('err') or obj.get('error')) and not result:
+            result=('ERROR',fact.get('error') or mask(message)[:200] or 'ERROR')
+        if result:
+            fact['severity']=result[0]
+        if ts is None:
+            fact['estimated']=True
+        evidence.insert(c,s,fact)
+        if backfill:
+            if c.execute('select 1 from events where id=?',(eid,)).fetchone():
+                ids.append(eid)
+            continue
+        if not result or (not s['warn'] and result[0]=='WARN'):
+            continue
+        level,title=result
+        title=evidence.title_for(fact,title)
+        iid=fingerprint(sid,level,title)
+        alias=c.execute('select issue from issue_alias where fingerprint=?',(iid,)).fetchone()
+        if alias:
+            iid=alias[0]
+        hits+=1
+        pending=eid
+        ids.append(eid)
+        sample=mask(line)[:4096]
+        if record_event(c,sid,rid,iid,eid,level,title,fact['ts'],f['name'],pos,sample):
+            added+=1
+            groups.add(iid)
+            if not scope and s.get('triage'):
+                mark_recurrence(c,iid,rid,fact['ts'])
         else:
-            if pending:
-                yield pending
-            pending = None
-            parsed = parse_line(line.strip(),zone,None)
-            if parsed:
-                level,title,ts = parsed
-                if ts is not None and not 0 <= ts <= 253402214400:
-                    ts = None
-                if (warn or level=='ERROR') and (not scope or (ts and datetime.fromtimestamp(ts,zone).date().isoformat()==scope)):
-                    pending = [level,title,ts if ts is not None else now(),offset,mask(line)[:4096],hashlib.sha256(data).hexdigest()]
-        offset += len(data)+1
-    if pending:
-        yield pending
+            pending='duplicate'
+    if not backfill:
+        c.execute('insert or replace into log_tail values(?,?,?,?,?,?)',
+                  (sid,scope,f['key'],f['generation'],offset,pending))
+    return hits,added,groups,ids
 
 
 def fingerprint(sid, level, title):
+    if title.startswith('HTTP ') and re.match(r'HTTP [45]\d\d [A-Z]+ /',title):
+        return digest(sid,level,title)
+    title=evidence.id_field.sub('',title)
     normalized = re.sub(r'(?i)\b[0-9a-f-]{12,}\b|\b\d+\b','#',title)
     return digest(sid, level, normalized, title[:8] if title.startswith('HTTP ') else '')
 
@@ -162,7 +220,8 @@ def record_event(c,sid,rid,iid,eid,level,title,ts,file,offset,sample):
 
 def screen_lines(sid, file, raw):
     offset = file['start']
-    for data in raw.split(b'\n')[:-1]:
+    for chunk in io.BytesIO(raw):
+        data=chunk[:-1]
         text = mask(data.decode('utf8','replace').rstrip('\r'))
         if text.strip():
             eid = digest(sid, file['key'], offset, hashlib.sha256(data).hexdigest())
@@ -198,25 +257,22 @@ def scan(sid, scope='', limit=None):
                     "select count(*) from batches where source=? and data is not null",(sid,)).fetchone()[0] >= 1000:
                     if not scope and any(f['end']>f['start'] for f in files):
                         raise ValueError('AI 待处理批次达到 1000，暂缓读取，进度已保留。请检查模型或重试。')
+                captured=[]
                 for f in files:
                     raw = base64.b64decode(f.pop('content'))
                     lines += raw.count(b'\n')
                     size += len(raw)
                     f['lines'] = raw.count(b'\n')
-                    f['hits'] = 0
-                    for level,title,ts,offset,sample,content_hash in entries(raw,f['start'],zone,scope,s['warn']):
-                        hits += 1
-                        f['hits'] += 1
-                        iid = fingerprint(sid,level,title)
-                        eid = digest(sid, f['key'], offset, sample.split('\n')[0] if s.get('demo') else content_hash)
-                        if record_event(c,sid,rid,iid,eid,level,title,ts,f['name'],offset,sample):
-                            added += 1
-                            new.add(iid)
-                            if not scope and s.get('triage'):
-                                mark_recurrence(c,iid,rid,ts)
+                    count,fresh,groups,ids=ingest(c,s,f,raw,zone,scope,rid)
+                    f['hits']=count
+                    hits+=count
+                    added+=fresh
+                    new.update(groups)
+                    captured.extend(ids)
                     if raw and not scope and s.get('triage') and not s.get('demo'):
                         queued += enqueue(c,s,rid,f['name'],screen_lines(sid,f,raw))
                     c.execute('insert or replace into positions values(?,?,?,?)',(sid,scope,f['key'],pack(f)))
+                evidence.finish(c,s,captured)
                 c.execute("""update scans set state='完成',files=?,bytes=?,lines=?,hits=?,added=? where id=?""",
                           (pack(files),size,lines,hits,added,rid))
             return dict(id=rid,queued=queued,lines=lines,hits=hits,added=added,more=any(f['size']>f['end'] for f in files),issues=sorted(new))

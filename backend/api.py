@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, demo, automation
+from . import auth, demo, automation, evidence
 from .batches import observe, provider_key
 from .integrations import AI_LIMITS, AutoDev, dsh_binary, ask, diagnose, endpoint, models, payload, submit, sync_task
 from .reader import matcher
@@ -384,8 +384,9 @@ def manual(data:dict):
 @app.get('/api/issue/{iid}')
 def detail(iid:str,page:int=0):
     with db() as c:
-        return dict(issue=one(c,'select * from issues where id=?',iid),
-                    events=rows(c,'select * from events where issue=? order by ts desc limit 20 offset ?',iid,max(page,0)*20),
+        issue=one(c,'select * from issues where id=?',iid)
+        source=config(c,issue['source'])
+        return dict(issue=issue, events=evidence.samples(c,source,iid,20,max(page,0)*20),
                     history=rows(c,'select * from analysis where issue=? order by id desc limit 50',iid))
 
 

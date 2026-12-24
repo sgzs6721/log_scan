@@ -278,8 +278,20 @@ export function Config({ d, item, run, finish, busy }) {
         <>
           <div className="cols">
             {select("project", "所属项目", options(d.projects))}
-            {select("side", "应用类型", ["后端", "前端", "网关", "其他"])}
+            {select("side", "应用类型", [
+              "后端",
+              "前端",
+              "网关",
+              "系统",
+              "部署",
+              "其他",
+            ])}
           </div>
+          <small>
+            同项目内按链路 ID
+            关联。网关、系统和部署日志还会按时间提供故障线索，关联摘要可用于 AI
+            诊断。
+          </small>
           {select("server", "服务器", options(d.servers))}
           {input(
             "path",
