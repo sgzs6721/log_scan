@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path('/run/logscan-orbit')
 ZONE = ZoneInfo('Asia/Shanghai')
+
+
 def gateway(path, is_error, project, port):
     route = re.compile(rb'GET /api/open/projects/'+re.escape(project.encode('ascii'))+
                        rb'/deployments/(DP-\d{8}-\d{6}-[A-Za-z0-9]{4}) HTTP/[\d.]+"')
@@ -60,7 +62,8 @@ def snapshot(access,errors,changes):
         elif deploy in last and ts-last.pop(deploy)<=120:
             rows.append(record)
     rows.extend(errors)
-    return sorted(rows)[-1000:]
+    # journalctl is already chronological. Keep that order for same-second transitions.
+    return sorted(rows,key=lambda row:row[0])[-1000:]
 
 
 if __name__=='__main__':

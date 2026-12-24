@@ -154,6 +154,10 @@ class Evidence(unittest.TestCase):
         info=api.detail('legacy')['issue']
         self.assertEqual((info['amount'],info['note'],info['status']),(2,'keep','处理中'))
 
+    def test_same_second_restart_preserves_journal_order(self):
+        transitions=[[T,code,'',0] for code in ('Stopping','Stopped','Starting')]
+        self.assertEqual(exporter.snapshot([],[],transitions),transitions)
+
     def test_scoped_orbit_export_no_raw_text(self):
         url='/api/open/projects/demo-project/deployments/DP-20250110-093000-TEST'
         self.append([f'hidden [10/Jan/2025:09:30:10 +0800] "GET {url} HTTP/1.1" 503 25',
