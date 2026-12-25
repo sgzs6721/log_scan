@@ -259,6 +259,31 @@ def test_browser(p,base,remote,directory):
     assert not errors,errors
     print('PASS: scheduled incremental scan -> masked AI triage -> automatic AutoDev task')
 
+    def expire_session():
+        with sqlite3.connect(Path(directory).parent/'logs.sqlite') as c:
+            c.execute('update sessions set expires=0')
+
+    def expect_login():
+        p.get_by_text('登录已失效，请重新登录',exact=True).wait_for()
+        p.get_by_role('button',name='登录',exact=True).wait_for()
+        assert not p.locator('main, dialog').count() and '#' not in p.url
+
+    click('使用指南')
+    p.get_by_role('dialog').wait_for()
+    expire_session()
+    p.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect_login()
+    field('用户名','admin')
+    field('密码','admin-test-password')
+    click('登录')
+    p.get_by_role('heading',name='监控概览',exact=True).wait_for()
+    p.locator('nav button[title="异常分析"]').click()
+    expire_session()
+    click('刷新数据')
+    expect_login()
+    assert not errors,errors
+    print('PASS: session expiry on focus and protected request returns to login')
+
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         fake=ThreadingHTTPServer(('127.0.0.1',0),Fake)

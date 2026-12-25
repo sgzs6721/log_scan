@@ -193,27 +193,66 @@ function AccountForm({ action, user, done, cancel, popup }) {
   );
 }
 
+function clearWorkspacePage() {
+  if (location.hash)
+    history.replaceState(history.state, "", location.pathname + location.search);
+}
+
 export function Session({ children }) {
   const [session, set] = useState(null),
     [message, note] = useState("");
+  const user = session?.user;
+  function expire() {
+    set({ user: null, ready: true });
+    note("登录已失效，请重新登录");
+    clearWorkspacePage();
+  }
   useEffect(() => {
-    const expire = () => {
-      set({ user: null, ready: true });
-      note("登录已失效，请重新登录");
-    };
     const sync = (e) => {
       if (e.key === "accountChanged") location.reload();
     };
     window.addEventListener("sessionExpired", expire);
     window.addEventListener("storage", sync);
     api("auth/session")
-      .then(set)
+      .then((current) => {
+        if (!current.user) clearWorkspacePage();
+        set(current);
+      })
       .catch(() => note("暂时无法连接服务，请刷新重试"));
     return () => {
       window.removeEventListener("sessionExpired", expire);
       window.removeEventListener("storage", sync);
     };
   }, []);
+  useEffect(() => {
+    if (!user) return;
+    let active = true,
+      checking = false;
+    async function check() {
+      if (document.hidden || checking) return;
+      checking = true;
+      try {
+        const current = await api("auth/session");
+        if (active && current.user === null) expire();
+      } catch {
+        // A network failure alone does not mean the session expired.
+      } finally {
+        checking = false;
+      }
+    }
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", check);
+    document.addEventListener("visibilitychange", check);
+    // The workspace already polls protected data; first-login password change does not.
+    const timer = user.mustChange ? setInterval(check, 30000) : null;
+    return () => {
+      active = false;
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", check);
+      document.removeEventListener("visibilitychange", check);
+      clearInterval(timer);
+    };
+  }, [user]);
   function update(user, text = "") {
     localStorage.setItem("accountChanged", String(Date.now()));
     set({ user, ready: true });
@@ -227,7 +266,6 @@ export function Session({ children }) {
       note(e.message);
     }
   }
-  const user = session?.user;
   const themeSwitch = useTheme(user);
   const changed = () => update(null, "密码已修改，请用新密码登录");
   if (user && !user.mustChange)
